@@ -32,17 +32,25 @@
     <div class="pe-body">
       <aside class="pe-side">
         <div class="pe-side-head">
-          <span>Levels</span>
+          <span>Levels <em id="level-count" class="pe-level-count"></em></span>
           <div class="pe-side-btns">
             <button type="button" class="pe-icon-btn" id="btn-level-up" title="Move up">↑</button>
             <button type="button" class="pe-icon-btn" id="btn-level-down" title="Move down">↓</button>
             <button type="button" class="pe-icon-btn" id="btn-add-level" title="Add level">+</button>
             <button type="button" class="pe-icon-btn" id="btn-dup-level" title="Duplicate">⧉</button>
-            <button type="button" class="pe-icon-btn" id="btn-del-level" title="Delete">✕</button>
+            <button type="button" class="pe-icon-btn" id="btn-del-level" title="Delete current">✕</button>
           </div>
         </div>
         <input type="search" id="level-filter" class="pe-level-filter" placeholder="Filter by name or id…" autocomplete="off" />
-        <div id="level-list" class="pe-level-list"></div>
+        <div class="pe-bulk-bar" id="bulk-bar">
+          <label class="pe-bulk-check">
+            <input type="checkbox" id="btn-select-visible" />
+            <span>Select visible</span>
+          </label>
+          <button type="button" class="pe-btn pe-btn-ghost" id="btn-clear-selection" disabled>Clear</button>
+          <button type="button" class="pe-btn pe-btn-danger pe-btn-bulk" id="btn-bulk-delete" disabled>Delete selected</button>
+        </div>
+        <div id="level-list" class="pe-level-list" role="listbox" aria-multiselectable="true"></div>
 
         <div class="pe-meta" id="level-meta">
           <label>Name<input id="f-name" /></label>

@@ -111,6 +111,68 @@ html, body {
   margin-top: 8px;
 }
 
+.pe-btn-ghost {
+  background: transparent;
+  border-color: var(--line);
+  color: var(--muted);
+  padding: 6px 10px;
+  font-size: 0.72rem;
+}
+
+.pe-btn-bulk {
+  width: auto;
+  margin-top: 0;
+  padding: 6px 10px;
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+.pe-btn-bulk:disabled,
+.pe-btn-ghost:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.pe-level-count {
+  font-style: normal;
+  color: var(--text);
+  letter-spacing: 0;
+  text-transform: none;
+  margin-left: 4px;
+  opacity: 0.7;
+}
+
+.pe-bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.pe-bulk-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.72rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-weight: 700;
+  cursor: pointer;
+  margin-right: auto;
+}
+
+.pe-bulk-check input {
+  width: 15px;
+  height: 15px;
+  accent-color: #2dd4a8;
+  cursor: pointer;
+}
+
 .pe-icon-btn {
   width: 32px;
   height: 32px;
@@ -201,6 +263,10 @@ html, body {
 }
 
 .pe-level-item {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+  align-items: start;
   text-align: left;
   border: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.03);
@@ -215,8 +281,38 @@ html, body {
   background: rgba(45, 212, 168, 0.12);
 }
 
+.pe-level-item.checked {
+  border-color: rgba(96, 165, 250, 0.55);
+  background: rgba(59, 130, 246, 0.12);
+}
+
+.pe-level-item.active.checked {
+  border-color: rgba(45, 212, 168, 0.65);
+  box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.35);
+}
+
+.pe-level-check {
+  margin-top: 2px;
+  width: 15px;
+  height: 15px;
+  accent-color: #60a5fa;
+  cursor: pointer;
+}
+
+.pe-level-open {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  padding: 0;
+  cursor: pointer;
+  font: inherit;
+}
+
 .pe-level-item strong { display: block; font-size: 0.9rem; }
-.pe-level-item span { color: var(--muted); font-size: 0.72rem; }
+.pe-level-item .pe-level-meta { color: var(--muted); font-size: 0.72rem; }
 
 .pe-meta, .pe-inspector {
   border-top: 1px solid var(--line);

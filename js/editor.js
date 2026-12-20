@@ -33,6 +33,9 @@
   let tool = 'select';
   let selection = null; // { type: 'ball' } | { type: 'blocker', index }
   let drag = null;
+  /** Indices into data.levels marked for bulk actions. */
+  const checked = new Set();
+  let lastClickedIndex = 0;
 
   const svg = document.getElementById('pitch-svg');
   const gSurface = document.getElementById('pitch-surface');
@@ -45,8 +48,12 @@
   const els = {
     list: document.getElementById('level-list'),
     levelFilter: document.getElementById('level-filter'),
+    levelCount: document.getElementById('level-count'),
     levelUp: document.getElementById('btn-level-up'),
     levelDown: document.getElementById('btn-level-down'),
+    selectVisible: document.getElementById('btn-select-visible'),
+    clearSelection: document.getElementById('btn-clear-selection'),
+    bulkDelete: document.getElementById('btn-bulk-delete'),
     status: document.getElementById('status'),
     name: document.getElementById('f-name'),
     balls: document.getElementById('f-balls'),
@@ -561,33 +568,124 @@
     return Math.max(30, Math.min(180, Number(lv.timeLimit) || 90));
   }
 
-  function renderList() {
-    els.list.innerHTML = '';
+  function visibleLevelIndices() {
     const q = levelFilter.trim().toLowerCase();
-    let shown = 0;
+    const out = [];
     data.levels.forEach((lv, i) => {
       const hay = `${lv.name || ''} ${lv.id || ''}`.toLowerCase();
       if (q && !hay.includes(q)) return;
-      shown += 1;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'pe-level-item' + (i === selected ? ' active' : '');
-      btn.innerHTML = `<strong>${lv.name}</strong><span>#${i + 1} · ${levelTimeLimit(lv)}s · ${lv.balls} balls</span>`;
-      btn.addEventListener('click', () => {
+      out.push(i);
+    });
+    return out;
+  }
+
+  function pruneChecked() {
+    if (!data) {
+      checked.clear();
+      return;
+    }
+    for (const i of [...checked]) {
+      if (i < 0 || i >= data.levels.length) checked.delete(i);
+    }
+  }
+
+  function updateBulkBar() {
+    pruneChecked();
+    const n = checked.size;
+    const visible = visibleLevelIndices();
+    const visibleChecked = visible.filter((i) => checked.has(i)).length;
+    if (els.bulkDelete) {
+      els.bulkDelete.disabled = n === 0;
+      els.bulkDelete.textContent = n ? `Delete selected (${n})` : 'Delete selected';
+    }
+    if (els.clearSelection) els.clearSelection.disabled = n === 0;
+    if (els.selectVisible) {
+      els.selectVisible.indeterminate = visibleChecked > 0 && visibleChecked < visible.length;
+      els.selectVisible.checked = visible.length > 0 && visibleChecked === visible.length;
+    }
+    if (els.levelCount) {
+      els.levelCount.textContent = data
+        ? `(${data.levels.length}${n ? ` · ${n} sel` : ''})`
+        : '';
+    }
+  }
+
+  function setChecked(index, on) {
+    if (on) checked.add(index);
+    else checked.delete(index);
+  }
+
+  function toggleCheckedRange(from, to, on) {
+    const a = Math.min(from, to);
+    const b = Math.max(from, to);
+    for (let i = a; i <= b; i++) setChecked(i, on);
+  }
+
+  function renderList() {
+    els.list.innerHTML = '';
+    const visible = visibleLevelIndices();
+    visible.forEach((i) => {
+      const lv = data.levels[i];
+      const row = document.createElement('div');
+      row.className =
+        'pe-level-item' +
+        (i === selected ? ' active' : '') +
+        (checked.has(i) ? ' checked' : '');
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', i === selected ? 'true' : 'false');
+
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.className = 'pe-level-check';
+      box.checked = checked.has(i);
+      box.title = 'Select for bulk delete';
+      box.addEventListener('click', (e) => e.stopPropagation());
+      box.addEventListener('change', (e) => {
+        e.stopPropagation();
+        setChecked(i, e.target.checked);
+        lastClickedIndex = i;
+        renderList();
+      });
+
+      const body = document.createElement('button');
+      body.type = 'button';
+      body.className = 'pe-level-open';
+      body.innerHTML =
+        `<strong>${lv.name || 'Untitled'}</strong>` +
+        `<span class="pe-level-meta">#${i + 1} · ${levelTimeLimit(lv)}s · ${lv.balls} balls</span>`;
+      body.addEventListener('click', (e) => {
+        if (e.shiftKey || e.metaKey || e.ctrlKey) {
+          if (e.shiftKey) {
+            const turnOn = !checked.has(i);
+            toggleCheckedRange(lastClickedIndex, i, turnOn);
+          } else {
+            setChecked(i, !checked.has(i));
+          }
+          lastClickedIndex = i;
+          renderList();
+          return;
+        }
         commitMeta();
         selected = i;
+        lastClickedIndex = i;
         selection = null;
         renderAll();
       });
-      els.list.appendChild(btn);
+
+      row.appendChild(box);
+      row.appendChild(body);
+      els.list.appendChild(row);
     });
-    if (!shown) {
+    if (!visible.length) {
       const empty = document.createElement('p');
       empty.className = 'pe-hint';
-      empty.textContent = q ? 'No levels match this filter.' : 'No levels in pack.';
+      empty.textContent = levelFilter.trim()
+        ? 'No levels match this filter.'
+        : 'No levels in pack.';
       els.list.appendChild(empty);
     }
     updateOrderButtons();
+    updateBulkBar();
   }
 
   function updateOrderButtons() {
@@ -595,15 +693,52 @@
     if (els.levelDown) els.levelDown.disabled = !data || selected >= data.levels.length - 1;
   }
 
+  function clearChecked() {
+    checked.clear();
+    updateBulkBar();
+  }
+
+  function deleteLevelsAt(indices) {
+    const unique = [...new Set(indices)].filter((i) => i >= 0 && i < data.levels.length).sort((a, b) => b - a);
+    if (!unique.length) return 0;
+    if (data.levels.length - unique.length < 1) {
+      setStatus('Keep at least one level');
+      return 0;
+    }
+    commitMeta();
+    const removing = new Set(unique);
+    unique.forEach((i) => data.levels.splice(i, 1));
+    // Remap selection / checked after removals
+    let nextSelected = selected;
+    if (removing.has(selected)) {
+      nextSelected = Math.min(...unique);
+    } else {
+      nextSelected -= unique.filter((i) => i < selected).length;
+    }
+    selected = Math.max(0, Math.min(nextSelected, data.levels.length - 1));
+    checked.clear();
+    selection = null;
+    lastClickedIndex = selected;
+    return unique.length;
+  }
+
   function moveLevel(delta) {
     const newIdx = selected + delta;
     if (!data || newIdx < 0 || newIdx >= data.levels.length) return;
     commitMeta();
     const levels = data.levels;
-    const tmp = levels[selected];
-    levels[selected] = levels[newIdx];
+    const from = selected;
+    const selHad = checked.has(from);
+    const otherHad = checked.has(newIdx);
+    const tmp = levels[from];
+    levels[from] = levels[newIdx];
     levels[newIdx] = tmp;
+    checked.delete(from);
+    checked.delete(newIdx);
+    if (selHad) checked.add(newIdx);
+    if (otherHad) checked.add(from);
     selected = newIdx;
+    lastClickedIndex = newIdx;
     renderAll();
     setStatus(delta < 0 ? 'Level moved up' : 'Level moved down');
   }
@@ -847,16 +982,45 @@
   });
 
   document.getElementById('btn-del-level').addEventListener('click', () => {
-    if (data.levels.length <= 1) {
-      setStatus('Keep at least one level');
-      return;
-    }
-    commitMeta();
-    data.levels.splice(selected, 1);
-    selected = Math.min(selected, data.levels.length - 1);
-    selection = null;
+    const n = deleteLevelsAt([selected]);
+    if (!n) return;
     renderAll();
+    setStatus('Deleted 1 level');
   });
+
+  if (els.selectVisible) {
+    els.selectVisible.addEventListener('change', () => {
+      const visible = visibleLevelIndices();
+      const turnOn = els.selectVisible.checked;
+      visible.forEach((i) => setChecked(i, turnOn));
+      renderList();
+      setStatus(turnOn ? `Selected ${visible.length} visible` : 'Cleared visible selection');
+    });
+  }
+
+  if (els.clearSelection) {
+    els.clearSelection.addEventListener('click', () => {
+      clearChecked();
+      renderList();
+      setStatus('Selection cleared');
+    });
+  }
+
+  if (els.bulkDelete) {
+    els.bulkDelete.addEventListener('click', () => {
+      const indices = [...checked];
+      if (!indices.length) return;
+      const label =
+        indices.length === 1
+          ? 'Delete 1 selected level?'
+          : `Delete ${indices.length} selected levels?`;
+      if (!window.confirm(label)) return;
+      const n = deleteLevelsAt(indices);
+      if (!n) return;
+      renderAll();
+      setStatus(`Deleted ${n} level${n === 1 ? '' : 's'}`);
+    });
+  }
 
   document.getElementById('btn-save-local').addEventListener('click', () => {
     commitMeta();
@@ -878,6 +1042,7 @@
     lockGrid();
     selected = 0;
     selection = null;
+    clearChecked();
     renderAll();
     setStatus('Local override cleared — 3×3 from file');
   });
@@ -889,6 +1054,7 @@
     lockGrid();
     selected = 0;
     selection = null;
+    clearChecked();
     renderAll();
     setStatus('Reloaded 3×3 data/levels.json');
   });
@@ -902,6 +1068,7 @@
       lockGrid();
       selected = 0;
       selection = null;
+      clearChecked();
       renderAll();
       setStatus(`Imported ${file.name} → 3×3`);
     } catch (e) {
@@ -927,6 +1094,7 @@
     lockGrid();
     selected = 0;
     selection = null;
+    clearChecked();
     renderAll();
     const local = !!localStorage.getItem(HTB.Levels.STORAGE_KEY);
     setStatus(
