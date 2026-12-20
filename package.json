@@ -1,0 +1,6 @@
+{
+  "name": "tap-in-score-level-editor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Tap In Score pitch / level editor (JSON pack tooling)"
+}

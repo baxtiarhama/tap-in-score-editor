@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>Tap In Score — Pitch Editor</title>
+  <link rel="stylesheet" href="css/fonts.css" />
+  <link rel="stylesheet" href="css/editor.css" />
+</head>
+<body>
+  <div class="pe-app">
+    <header class="pe-bar">
+      <div class="pe-brand">
+        <strong>Pitch Editor</strong>
+        <span class="pe-sub">Half pitch · FIFA · 3×3 goal</span>
+      </div>
+      <div class="pe-tools" id="tool-bar" role="toolbar">
+        <button type="button" class="pe-tool active" data-tool="select" title="Select / move">Move</button>
+        <button type="button" class="pe-tool" data-tool="blocker" title="Place wall player">+ Player</button>
+        <button type="button" class="pe-tool" data-tool="ball" title="Place ball spot">Ball</button>
+      </div>
+      <div class="pe-actions">
+        <button type="button" class="pe-btn" id="btn-reload">Reload</button>
+        <button type="button" class="pe-btn" id="btn-import">Import</button>
+        <input id="import-file" type="file" accept="application/json,.json" hidden />
+        <button type="button" class="pe-btn" id="btn-clear-local">Clear local</button>
+        <button type="button" class="pe-btn pe-btn-primary" id="btn-save-local">Save locally</button>
+        <button type="button" class="pe-btn pe-btn-primary" id="btn-download" title="Download levels.json for the app pack">Download JSON</button>
+      </div>
+    </header>
+
+    <div class="pe-body">
+      <aside class="pe-side">
+        <div class="pe-side-head">
+          <span>Levels</span>
+          <div class="pe-side-btns">
+            <button type="button" class="pe-icon-btn" id="btn-level-up" title="Move up">↑</button>
+            <button type="button" class="pe-icon-btn" id="btn-level-down" title="Move down">↓</button>
+            <button type="button" class="pe-icon-btn" id="btn-add-level" title="Add level">+</button>
+            <button type="button" class="pe-icon-btn" id="btn-dup-level" title="Duplicate">⧉</button>
+            <button type="button" class="pe-icon-btn" id="btn-del-level" title="Delete">✕</button>
+          </div>
+        </div>
+        <input type="search" id="level-filter" class="pe-level-filter" placeholder="Filter by name or id…" autocomplete="off" />
+        <div id="level-list" class="pe-level-list"></div>
+
+        <div class="pe-meta" id="level-meta">
+          <label>Name<input id="f-name" /></label>
+          <div class="pe-meta-row">
+            <label>Balls<input id="f-balls" type="number" min="1" max="30" /></label>
+            <label>Time limit (s)<input id="f-timeLimit" type="number" min="30" max="180" /></label>
+          </div>
+          <label>Spot label<input id="f-ball-label" /></label>
+        </div>
+
+        <div class="pe-inspector" id="inspector">
+          <div class="pe-inspector-title">Selection</div>
+          <p class="pe-hint" id="inspector-empty">Drag the ball or wall players. Tap goal cells to open / close scoring zones. Use + Player then click the pitch.</p>
+          <div id="inspector-blocker" class="pe-inspector-body hidden">
+            <div class="pe-readout" id="blocker-readout">Player</div>
+            <div class="pe-presets" id="height-presets">
+              <button type="button" class="pe-preset" data-h="1.35">Crouch</button>
+              <button type="button" class="pe-preset" data-h="1.55">Short</button>
+              <button type="button" class="pe-preset" data-h="1.75">Avg</button>
+              <button type="button" class="pe-preset" data-h="1.90">Tall</button>
+            </div>
+            <label>Height (m)<input id="f-bh" type="range" min="1.15" max="2.05" step="0.01" /></label>
+            <div class="pe-range-val"><span id="f-bh-val">1.75</span> m</div>
+            <label>Kit
+              <select id="f-kit">
+                <option value="0">Blue</option>
+                <option value="1">Red</option>
+                <option value="2">Green</option>
+                <option value="3">Amber</option>
+                <option value="4">Purple</option>
+              </select>
+            </label>
+            <button type="button" class="pe-btn pe-btn-danger" id="btn-del-blocker">Remove player</button>
+          </div>
+          <div id="inspector-ball" class="pe-inspector-body hidden">
+            <div class="pe-readout" id="ball-readout">Ball spot</div>
+            <p class="pe-hint">Drag on the grass to set the take position.</p>
+          </div>
+        </div>
+
+        <p class="pe-status" id="status"></p>
+      </aside>
+
+      <main class="pe-stage-wrap">
+        <div class="pe-legend">
+          <span><i class="lg-ball"></i> Ball</span>
+          <span><i class="lg-block"></i> Player</span>
+          <span><i class="lg-ok"></i> Open</span>
+          <span><i class="lg-off"></i> Closed</span>
+        </div>
+        <div class="pe-stage" id="pitch-stage">
+          <svg id="pitch-svg" viewBox="0 0 1168 1016" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="apron" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#14532d"/>
+                <stop offset="100%" stop-color="#052e16"/>
+              </linearGradient>
+              <!-- ~5m mow bands at SCALE=16 → 80px -->
+              <pattern id="mow" width="80" height="80" patternUnits="userSpaceOnUse">
+                <rect width="80" height="80" fill="#178a42"/>
+                <rect width="80" height="40" fill="#1a9849"/>
+                <rect y="40" width="80" height="40" fill="#147a3a"/>
+                <rect x="0" y="0" width="80" height="1" fill="rgba(255,255,255,0.04)"/>
+              </pattern>
+              <pattern id="net" width="12" height="12" patternUnits="userSpaceOnUse">
+                <path d="M0 12 L12 0 M-2 2 L2 -2 M10 14 L14 10" stroke="rgba(255,255,255,0.4)" stroke-width="1.1" fill="none"/>
+              </pattern>
+              <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+                <feDropShadow dx="0" dy="3" stdDeviation="3" flood-opacity="0.4"/>
+              </filter>
+            </defs>
+            <!-- Stadium apron (sized by JS viewBox) -->
+            <rect id="apron-rect" x="0" y="0" width="1168" height="1016" fill="url(#apron)"/>
+            <g id="pitch-surface"></g>
+            <g id="pitch-lines"></g>
+            <g id="goal-group"></g>
+            <g id="blockers-group"></g>
+            <g id="ball-group"></g>
+            <g id="overlay-group"></g>
+          </svg>
+        </div>
+        <p class="pe-footer-hint">Goal line at top · Halfway at bottom · Drag to edit</p>
+      </main>
+    </div>
+  </div>
+
+  <script src="js/blockers.js"></script>
+  <script src="js/levels.js"></script>
+  <script src="js/editor.js"></script>
+</body>
+</html>
