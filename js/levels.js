@@ -20,8 +20,8 @@
     penaltySpot: 11,
     ballRadius: 0.156,
     blockerDepth: 0.30,
-    minHeight: 1.05,
-    maxHeight: 2.05,
+    minHeight: 1.80,
+    maxHeight: 1.94,
   };
 
   const DEFAULT_POINTS = [[4, 3, 4], [6, 5, 6], [10, 8, 10]];
@@ -67,7 +67,7 @@
           id: b.id || `P-${n + 1}`,
           x: num(b.x, 0),
           z: num(b.z, 4),
-          h: clamp(num(b.h, 1.75), GAME.minHeight, GAME.maxHeight),
+          h: clamp(num(b.h, 1.85), GAME.minHeight, GAME.maxHeight),
           kit: Math.round(num(b.kit, n % 5)),
         }));
     });
