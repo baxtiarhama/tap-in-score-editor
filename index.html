@@ -77,11 +77,28 @@
       <div class="panels">
 
       <section>
-        <h2>Goal <small>click a cell to open or close it</small></h2>
+        <h2>Goal <small>click a cell · drag the keeper</small></h2>
         <svg id="goal" viewBox="-0.1 -0.1 7.52 2.64" xmlns="http://www.w3.org/2000/svg"></svg>
         <div class="row">
           <button id="btn-open-all">Open all</button>
           <button id="btn-flip">Invert</button>
+        </div>
+      </section>
+
+      <section>
+        <h2>Goalkeeper</h2>
+        <label class="check"><input id="l-keeper" type="checkbox" /> Goalkeeper in the goal</label>
+        <div id="keeper-place">
+          <label class="wide" for="k-x">Position <output id="k-out" for="k-x"></output></label>
+          <input id="k-x" type="range" min="-3.1" max="3.1" step="0.05" />
+          <div class="ends"><span>Left post</span><span>Middle</span><span>Right post</span></div>
+          <div class="row" id="keeper-spots">
+            <button data-x="-2.4">Near left post</button>
+            <button data-x="0">Middle</button>
+            <button data-x="2.4">Near right post</button>
+            <button data-x="" title="He finds his own place from the ball, the wall and the open cells">Automatic</button>
+          </div>
+          <p class="hint" id="k-info"></p>
         </div>
       </section>
 
@@ -143,7 +160,6 @@
           <label>Balls<input id="l-balls" type="number" min="1" max="30" /></label>
           <label>Time (seconds)<input id="l-time" type="number" min="30" max="180" /></label>
         </div>
-        <label class="check"><input id="l-keeper" type="checkbox" /> Goalkeeper in the goal</label>
         <ul id="problems"></ul>
       </section>
       </div>

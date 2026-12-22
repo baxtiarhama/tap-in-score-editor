@@ -22,6 +22,9 @@
     blockerDepth: 0.30,
     minHeight: 1.80,
     maxHeight: 1.94,
+    /** LevelDto.maxKeeperX: as far from the middle as the keeper may stand. */
+    keeperMax: 3.1,
+    keeperHeight: 1.96,
   };
 
   const DEFAULT_POINTS = [[4, 3, 4], [6, 5, 6], [10, 8, 10]];
@@ -56,6 +59,12 @@
       level.balls = clamp(Math.round(num(level.balls, 8)), 1, 30);
       level.timeLimit = clamp(Math.round(num(level.timeLimit, 90)), 30, 180);
       level.keeper = level.keeper === true;
+      // Set by hand; without it the keeper finds his own place.
+      if (typeof level.keeperX === 'number' && Number.isFinite(level.keeperX)) {
+        level.keeperX = clamp(level.keeperX, -GAME.keeperMax, GAME.keeperMax);
+      } else {
+        delete level.keeperX;
+      }
       const ball = level.ball || {};
       level.ball = Object.assign({}, ball, {
         x: num(ball.x, 0),
@@ -77,11 +86,12 @@
 
   function serialize(data) {
     return JSON.stringify(normalize(data), (key, value) =>
-      (key === 'x' || key === 'z' || key === 'h') && typeof value === 'number' ? round(value) : value, 2);
+      (key === 'x' || key === 'z' || key === 'h' || key === 'keeperX') && typeof value === 'number' ? round(value) : value, 2);
   }
 
-  /** Where the keeper waits: the same sum as Goalkeeper.homeFor in the game. */
+  /** Where the keeper waits: as placed, or the same sum as Goalkeeper.homeFor in the game. */
   function keeperSpot(level) {
+    if (level.keeperX != null) return { x: level.keeperX, z: 0.42 };
     let sum = 0;
     let n = 0;
     level.allowedCells.forEach((row) => row.forEach((open, c) => {
@@ -100,6 +110,22 @@
     return { x: Math.round(x * 10) / 10, z: 0.42 };
   }
 
+  /**
+   * How far the open part of the goal reaches from the keeper, in metres.
+   * Measured in the game against the best keeper: under 3 m he gets to nearly
+   * everything, over 4.8 m there is a side he cannot reach.
+   */
+  function keeperGap(level) {
+    const x = keeperSpot(level).x;
+    let gap = 0;
+    level.allowedCells.forEach((row) => row.forEach((open, c) => {
+      if (!open) return;
+      const left = -GAME.goalWidth / 2 + (c * GAME.goalWidth) / 3;
+      gap = Math.max(gap, Math.abs(left - x), Math.abs(left + GAME.goalWidth / 3 - x));
+    }));
+    return gap;
+  }
+
   function uniqueId(levels) {
     const used = new Set(levels.map((l) => l.id));
     let n = levels.length + 1;
@@ -116,6 +142,8 @@
     if (!level.allowedCells.some((row) => row.some(Boolean))) add('Every goal cell is closed, so nobody can score', true);
     if (ball.z <= 0 || Math.abs(ball.x) > GAME.pitchHalfW || ball.z > GAME.halfLen) add('Ball is off the pitch', true);
     const range = Math.hypot(ball.x, ball.z);
+    const gap = level.keeper && level.keeperX != null ? keeperGap(level) : 0;
+    if (gap && gap < 3) add('The goalkeeper can reach every open cell from where you put him, so this is close to impossible on Ultimate');
     if (blockers.some((b) => b.z < 5.5)) add('A player stands on or near the goal line; only the goalkeeper does that at a free kick');
     if (ball.z > 0 && ball.z < 16.5 && Math.abs(ball.x) < 20.16 && !(ball.x === 0 && ball.z === GAME.penaltySpot)) add('A free kick inside the box would be a penalty');
     blockers.forEach((b, i) => {
@@ -196,7 +224,7 @@
 
   root.HTB = root.HTB || {};
   root.HTB.Levels = {
-    GAME, normalize, serialize, uniqueId, checkLevel, duplicateIds, blockerWidth, keeperSpot, camera, projector, clamp, round,
+    GAME, normalize, serialize, uniqueId, checkLevel, duplicateIds, blockerWidth, keeperSpot, keeperGap, camera, projector, clamp, round,
   };
   if (typeof module !== 'undefined') module.exports = root.HTB.Levels;
 })(typeof window !== 'undefined' ? window : globalThis);

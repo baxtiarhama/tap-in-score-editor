@@ -25,7 +25,7 @@
   let anchor = 0;
   let filter = '';
   let tool = 'move';
-  /** Selected things on the pitch. */
+  /** Selected things on the pitch; `keeper: true` when he is. */
   let sel = { ball: false, players: new Set() };
   let drag = null;
   let dirty = false;
@@ -88,7 +88,7 @@
     // Keep what was selected, as long as it is still there.
     const count = data.levels[next].blockers.length;
     sel = next === current
-      ? { ball: sel.ball, players: new Set([...sel.players].filter((i) => i < count)) }
+      ? { ball: sel.ball, keeper: sel.keeper, players: new Set([...sel.players].filter((i) => i < count)) }
       : { ball: false, players: new Set() };
     current = next;
     chosen = new Set([current]);
@@ -159,6 +159,14 @@
     z: clamp(p.z, 0.2, G.halfLen),
   });
 
+  /** The keeper as something to drag: he only moves along his line. */
+  const keeperOf = (lv) => ({
+    get x() { return L.keeperSpot(lv).x; },
+    set x(v) { lv.keeperX = clamp(round(v), -G.keeperMax, G.keeperMax); },
+    get z() { return L.keeperSpot(lv).z; },
+    set z(v) { /* he stays on his line */ },
+  });
+
   // ---- Pitch drawing ----
 
   function drawPitch() {
@@ -224,7 +232,11 @@
 
     if (lv.keeper) {
       const k = L.keeperSpot(lv);
-      el(pitch, 'rect', { x: k.x - 0.3, y: k.z - 0.15, width: 0.6, height: 0.3, rx: 0.1, fill: '#ecff2e', stroke: '#14161f', 'stroke-width': 1.5 });
+      el(pitch, 'rect', { x: k.x - 0.3, y: k.z - 0.15, width: 0.6, height: 0.3, rx: 0.1, fill: '#ecff2e', stroke: sel.keeper ? '#fde047' : '#14161f', 'stroke-width': sel.keeper ? 3 : 1.5 });
+      if (sel.keeper) {
+        line(-G.keeperMax, k.z, G.keeperMax, k.z, '#fde047', 1.5, { 'stroke-dasharray': '3 4' });
+        el(pitch, 'circle', { cx: k.x, cy: k.z, r: Math.max(0.42, px(12)), fill: 'none', stroke: '#fde047', 'stroke-dasharray': '3 3' });
+      }
       if (view.scale >= 24) text(k.x, k.z + 0.15 + px(13), 'keeper', 10);
     }
 
@@ -313,7 +325,7 @@
     }));
     shape([[-half, 0, 0], [-half, G.goalHeight, 0], [half, G.goalHeight, 0], [half, 0, 0]], { fill: 'none', stroke: '#fff', 'stroke-width': 2 }, false);
 
-    const men = lv.keeper ? [...lv.blockers, { ...L.keeperSpot(lv), h: 1.8, keeper: true }] : lv.blockers;
+    const men = lv.keeper ? [...lv.blockers, { ...L.keeperSpot(lv), h: G.keeperHeight, keeper: true }] : lv.blockers;
     const things = men.map((b) => ({ z: p.depthOf([b.x, 0, b.z]), b }));
     things.push({ z: p.depthOf([lv.ball.x, 0, lv.ball.z]), b: null });
     things.sort((a, b) => b.z - a.z).forEach(({ z, b }) => {
@@ -358,6 +370,69 @@
       }, open ? data.grid.points[r][c] : '✕');
     }));
     el(svg, 'path', { d: `M 0 ${G.goalHeight} V 0 H ${G.goalWidth} V ${G.goalHeight}`, fill: 'none', stroke: '#fff', 'stroke-width': 0.09 });
+    if (lv.keeper) drawKeeper(svg, lv);
+  }
+
+  /** The keeper from the front, to scale. Drag him along; a plain click still works the cell behind him. */
+  function drawKeeper(svg, lv) {
+    const x = L.keeperSpot(lv).x + G.goalWidth / 2;
+    const y = (h) => G.goalHeight - h;
+    const man = el(svg, 'g', { class: 'keeper', opacity: 0.92 });
+    el(man, 'title', {}, 'Drag to move the goalkeeper');
+    const limb = (d, stroke, width) => el(man, 'path', { d, fill: 'none', stroke, 'stroke-width': width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
+    limb(`M ${x - 0.13} ${y(0.85)} L ${x - 0.2} ${y(0.08)} M ${x + 0.13} ${y(0.85)} L ${x + 0.2} ${y(0.08)}`, '#14161f', 0.18);
+    limb(`M ${x - 0.22} ${y(1.5)} L ${x - 0.45} ${y(1.2)} L ${x - 0.5} ${y(0.95)} M ${x + 0.22} ${y(1.5)} L ${x + 0.45} ${y(1.2)} L ${x + 0.5} ${y(0.95)}`, '#ecff2e', 0.13);
+    el(man, 'rect', { x: x - 0.25, y: y(1.58), width: 0.5, height: 0.78, rx: 0.12, fill: '#ecff2e', stroke: '#14161f', 'stroke-width': 0.03 });
+    for (const side of [-1, 1]) el(man, 'circle', { cx: x + side * 0.5, cy: y(0.9), r: 0.09, fill: '#fff', stroke: '#14161f', 'stroke-width': 0.02 });
+    el(man, 'circle', { cx: x, cy: y(G.keeperHeight - 0.14), r: 0.14, fill: '#d8a684', stroke: '#14161f', 'stroke-width': 0.02 });
+    // An easy target for the mouse.
+    el(man, 'rect', { x: x - 0.55, y: y(G.keeperHeight), width: 1.1, height: G.keeperHeight, fill: 'transparent' });
+  }
+
+  const goal = $('goal');
+  const goalAt = (e) => new DOMPoint(e.clientX, e.clientY).matrixTransform(goal.getScreenCTM().inverse());
+  let held = null;
+  goal.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !e.target.closest('.keeper')) return;
+    e.preventDefault();
+    goal.setPointerCapture(e.pointerId);
+    held = { from: goalAt(e).x, x: L.keeperSpot(level()).x, client: e.clientX, before: snapshot(), moved: false };
+    sel = { ball: false, keeper: true, players: new Set() };
+    drawPitch();
+  });
+  goal.addEventListener('pointermove', (e) => {
+    if (!held) return;
+    if (!held.moved && Math.abs(e.clientX - held.client) < 4) return;
+    held.moved = true;
+    keeperOf(level()).x = snap({ x: held.x + goalAt(e).x - held.from, z: 0 }, e.altKey).x;
+    drawLive();
+  });
+  const letGo = (e) => {
+    const done = held;
+    held = null;
+    if (!done) return;
+    if (done.moved) {
+      if (snapshot() !== done.before) {
+        remember(done.before);
+        return changed();
+      }
+    } else if (e.type === 'pointerup') {
+      const p = goalAt(e);
+      const c = clamp(Math.floor((p.x / G.goalWidth) * 3), 0, 2);
+      const r = clamp(Math.floor(((G.goalHeight - p.y) / G.goalHeight) * 3), 0, 2);
+      return edit(() => { level().allowedCells[r][c] ^= 1; });
+    }
+    render();
+  };
+  goal.addEventListener('pointerup', letGo);
+  goal.addEventListener('pointercancel', letGo);
+
+  /** Everything but the level list, while something is being dragged. */
+  function drawLive() {
+    drawPitch();
+    drawView();
+    drawGoal();
+    drawPanels();
   }
 
   // ---- Panels ----
@@ -374,6 +449,23 @@
     set('l-balls', lv.balls);
     set('l-time', lv.timeLimit);
     $('l-keeper').checked = lv.keeper;
+    $('keeper-place').hidden = !lv.keeper;
+    if (lv.keeper) {
+      const x = L.keeperSpot(lv).x;
+      const auto = lv.keeperX == null;
+      const gap = L.keeperGap(lv);
+      $('k-x').value = x;
+      $('k-out').textContent = `${x ? `${metres(Math.abs(x))} ${x < 0 ? 'left' : 'right'} of the middle` : 'Middle'}${auto ? ' · automatic' : ''}`;
+      document.querySelectorAll('#keeper-spots button').forEach((btn) =>
+        btn.classList.toggle('active', btn.dataset.x === '' ? auto : !auto && Number(btn.dataset.x) === x));
+      $('k-info').textContent = auto
+        ? 'He picks his place from the ball, the wall and the open cells. Drag him or use the slider to place him yourself.'
+        : gap < 3
+          ? 'He can reach every open cell from here: close to impossible on Ultimate.'
+          : gap > 4.8
+            ? 'One open side is out of his reach from here: easy, even on Ultimate.'
+            : 'A fair contest from here.';
+    }
     set('b-x', round(lv.ball.x));
     set('b-z', round(lv.ball.z));
     set('b-label', lv.ball.label);
@@ -638,6 +730,7 @@
     edit(() => {
       const things = picked();
       if (sel.ball) things.push(level().ball);
+      if (sel.keeper && level().keeper) things.push(keeperOf(level()));
       things.forEach((t) => Object.assign(t, onPitch({ x: round(t.x + dx), z: round(t.z + dz) })));
     });
   }
@@ -656,6 +749,10 @@
     });
     const d = Math.hypot(lv.ball.x - p.x, lv.ball.z - p.z);
     if (d < reach(G.ballRadius * 1.8) && d < closest) return 'ball';
+    if (lv.keeper && best === null) {
+      const k = L.keeperSpot(lv);
+      if (Math.hypot(k.x - p.x, k.z - p.z) < reach(0.35)) return 'keeper';
+    }
     return best;
   }
 
@@ -693,15 +790,18 @@
     }
     if (target === 'ball') {
       sel = { ball: true, players: new Set() };
+    } else if (target === 'keeper') {
+      sel = { ball: false, keeper: true, players: new Set() };
     } else if (e.shiftKey) {
+      sel.keeper = false;
       sel.ball = false;
       if (sel.players.has(target)) sel.players.delete(target);
       else sel.players.add(target);
     } else if (!sel.players.has(target)) {
       sel = { ball: false, players: new Set([target]) };
     }
-    const things = target === 'ball' ? [lv.ball] : picked();
-    const main = target === 'ball' ? lv.ball : lv.blockers[target];
+    const main = target === 'ball' ? lv.ball : target === 'keeper' ? keeperOf(lv) : lv.blockers[target];
+    const things = typeof target === 'string' ? [main] : picked();
     if (things.includes(main)) {
       const start = { x: main.x, z: main.z };
       drag = {
@@ -736,9 +836,7 @@
     const dx = at.x - drag.start.x;
     const dz = at.z - drag.start.z;
     drag.items.forEach(({ t, x, z }) => Object.assign(t, onPitch({ x: round(x + dx), z: round(z + dz) })));
-    drawPitch();
-    drawView();
-    drawPanels();
+    drawLive();
   });
 
   function release() {
@@ -808,6 +906,22 @@
   }
   // One undo step for a whole slider drag.
   let sliding = null;
+  const slid = () => {
+    if (sliding) remember(sliding);
+    sliding = null;
+    changed();
+  };
+  on('k-x', 'input', (e) => {
+    sliding = sliding || snapshot();
+    keeperOf(level()).x = Number(e.target.value);
+    drawLive();
+  });
+  on('k-x', 'change', slid);
+  document.querySelectorAll('#keeper-spots button').forEach((btn) =>
+    btn.addEventListener('click', () => edit(() => {
+      if (btn.dataset.x === '') delete level().keeperX;
+      else level().keeperX = Number(btn.dataset.x);
+    })));
   on('p-h', 'input', (e) => {
     sliding = sliding || snapshot();
     setHeight(Number(e.target.value));
@@ -815,11 +929,7 @@
     drawView();
     drawPanels();
   });
-  on('p-h', 'change', () => {
-    if (sliding) remember(sliding);
-    sliding = null;
-    changed();
-  });
+  on('p-h', 'change', slid);
   document.querySelectorAll('#heights button').forEach((btn) =>
     btn.addEventListener('click', () => edit(() => setHeight(Number(btn.dataset.h)))));
   KITS.forEach((colour, k) => {
@@ -993,7 +1103,7 @@
     if (command && key === 'd') { e.preventDefault(); return copyPlayers(); }
     if (command) return;
     const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
-    if (arrows[e.key] && e.target.type !== 'range' && (sel.ball || sel.players.size)) {
+    if (arrows[e.key] && e.target.type !== 'range' && (sel.ball || sel.keeper || sel.players.size)) {
       e.preventDefault();
       const size = e.shiftKey ? 0.5 : e.altKey ? 0.01 : 0.05;
       return moveSelection(arrows[e.key][0] * size, arrows[e.key][1] * size);
