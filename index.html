@@ -2,142 +2,170 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
-  <title>Tap In Score — Pitch Editor</title>
+  <title>Tap In Score — Level Editor</title>
   <link rel="stylesheet" href="css/fonts.css" />
   <link rel="stylesheet" href="css/editor.css" />
 </head>
 <body>
-  <div class="pe-app">
-    <header class="pe-bar">
-      <div class="pe-brand">
-        <strong>Pitch Editor</strong>
-        <span class="pe-sub">Half pitch · FIFA · 3×3 goal</span>
-      </div>
-      <div class="pe-tools" id="tool-bar" role="toolbar">
-        <button type="button" class="pe-tool active" data-tool="select" title="Select / move">Move</button>
-        <button type="button" class="pe-tool" data-tool="blocker" title="Place wall player">+ Player</button>
-        <button type="button" class="pe-tool" data-tool="ball" title="Place ball spot">Ball</button>
-      </div>
-      <div class="pe-actions">
-        <button type="button" class="pe-btn" id="btn-reload">Reload</button>
-        <button type="button" class="pe-btn" id="btn-import">Import</button>
-        <input id="import-file" type="file" accept="application/json,.json" hidden />
-        <button type="button" class="pe-btn" id="btn-clear-local">Clear local</button>
-        <button type="button" class="pe-btn pe-btn-primary" id="btn-save-local">Save locally</button>
-        <button type="button" class="pe-btn pe-btn-primary" id="btn-download" title="Download levels.json for the app pack">Download JSON</button>
-      </div>
-    </header>
-
-    <div class="pe-body">
-      <aside class="pe-side">
-        <div class="pe-side-head">
-          <span>Levels <em id="level-count" class="pe-level-count"></em></span>
-          <div class="pe-side-btns">
-            <button type="button" class="pe-icon-btn" id="btn-level-up" title="Move up">↑</button>
-            <button type="button" class="pe-icon-btn" id="btn-level-down" title="Move down">↓</button>
-            <button type="button" class="pe-icon-btn" id="btn-add-level" title="Add level">+</button>
-            <button type="button" class="pe-icon-btn" id="btn-dup-level" title="Duplicate">⧉</button>
-            <button type="button" class="pe-icon-btn" id="btn-del-level" title="Delete current">✕</button>
-          </div>
-        </div>
-        <input type="search" id="level-filter" class="pe-level-filter" placeholder="Filter by name or id…" autocomplete="off" />
-        <div class="pe-bulk-bar" id="bulk-bar">
-          <label class="pe-bulk-check">
-            <input type="checkbox" id="btn-select-visible" />
-            <span>Select visible</span>
-          </label>
-          <button type="button" class="pe-btn pe-btn-ghost" id="btn-clear-selection" disabled>Clear</button>
-          <button type="button" class="pe-btn pe-btn-danger pe-btn-bulk" id="btn-bulk-delete" disabled>Delete selected</button>
-        </div>
-        <div id="level-list" class="pe-level-list" role="listbox" aria-multiselectable="true"></div>
-
-        <div class="pe-meta" id="level-meta">
-          <label>Name<input id="f-name" /></label>
-          <div class="pe-meta-row">
-            <label>Balls<input id="f-balls" type="number" min="1" max="30" /></label>
-            <label>Time limit (s)<input id="f-timeLimit" type="number" min="30" max="180" /></label>
-          </div>
-          <label>Spot label<input id="f-ball-label" /></label>
-        </div>
-
-        <div class="pe-inspector" id="inspector">
-          <div class="pe-inspector-title">Selection</div>
-          <p class="pe-hint" id="inspector-empty">Drag the ball or wall players. Tap goal cells to open / close scoring zones. Use + Player then click the pitch.</p>
-          <div id="inspector-blocker" class="pe-inspector-body hidden">
-            <div class="pe-readout" id="blocker-readout">Player</div>
-            <div class="pe-presets" id="height-presets">
-              <button type="button" class="pe-preset" data-h="1.35">Crouch</button>
-              <button type="button" class="pe-preset" data-h="1.55">Short</button>
-              <button type="button" class="pe-preset" data-h="1.75">Avg</button>
-              <button type="button" class="pe-preset" data-h="1.90">Tall</button>
-            </div>
-            <label>Height (m)<input id="f-bh" type="range" min="1.15" max="2.05" step="0.01" /></label>
-            <div class="pe-range-val"><span id="f-bh-val">1.75</span> m</div>
-            <label>Kit
-              <select id="f-kit">
-                <option value="0">Blue</option>
-                <option value="1">Red</option>
-                <option value="2">Green</option>
-                <option value="3">Amber</option>
-                <option value="4">Purple</option>
-              </select>
-            </label>
-            <button type="button" class="pe-btn pe-btn-danger" id="btn-del-blocker">Remove player</button>
-          </div>
-          <div id="inspector-ball" class="pe-inspector-body hidden">
-            <div class="pe-readout" id="ball-readout">Ball spot</div>
-            <p class="pe-hint">Drag on the grass to set the take position.</p>
-          </div>
-        </div>
-
-        <p class="pe-status" id="status"></p>
-      </aside>
-
-      <main class="pe-stage-wrap">
-        <div class="pe-legend">
-          <span><i class="lg-ball"></i> Ball</span>
-          <span><i class="lg-block"></i> Player</span>
-          <span><i class="lg-ok"></i> Open</span>
-          <span><i class="lg-off"></i> Closed</span>
-        </div>
-        <div class="pe-stage" id="pitch-stage">
-          <svg id="pitch-svg" viewBox="0 0 1168 1016" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">
-            <defs>
-              <linearGradient id="apron" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#14532d"/>
-                <stop offset="100%" stop-color="#052e16"/>
-              </linearGradient>
-              <!-- ~5m mow bands at SCALE=16 → 80px -->
-              <pattern id="mow" width="80" height="80" patternUnits="userSpaceOnUse">
-                <rect width="80" height="80" fill="#178a42"/>
-                <rect width="80" height="40" fill="#1a9849"/>
-                <rect y="40" width="80" height="40" fill="#147a3a"/>
-                <rect x="0" y="0" width="80" height="1" fill="rgba(255,255,255,0.04)"/>
-              </pattern>
-              <pattern id="net" width="12" height="12" patternUnits="userSpaceOnUse">
-                <path d="M0 12 L12 0 M-2 2 L2 -2 M10 14 L14 10" stroke="rgba(255,255,255,0.4)" stroke-width="1.1" fill="none"/>
-              </pattern>
-              <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
-                <feDropShadow dx="0" dy="3" stdDeviation="3" flood-opacity="0.4"/>
-              </filter>
-            </defs>
-            <!-- Stadium apron (sized by JS viewBox) -->
-            <rect id="apron-rect" x="0" y="0" width="1168" height="1016" fill="url(#apron)"/>
-            <g id="pitch-surface"></g>
-            <g id="pitch-lines"></g>
-            <g id="goal-group"></g>
-            <g id="blockers-group"></g>
-            <g id="ball-group"></g>
-            <g id="overlay-group"></g>
-          </svg>
-        </div>
-        <p class="pe-footer-hint">Goal line at top · Halfway at bottom · Drag to edit</p>
-      </main>
+  <header class="bar">
+    <strong class="brand">Level Editor</strong>
+    <a href="career.html">Career editor</a>
+    <div class="nav">
+      <button id="btn-prev" title="Previous level ( [ )">‹</button>
+      <span id="nav-label"></span>
+      <button id="btn-next" title="Next level ( ] )">›</button>
     </div>
-  </div>
+    <span class="spacer"></span>
+    <span id="status" role="status"></span>
+    <button id="btn-undo" title="Undo (⌘Z / Ctrl+Z)">↶ Undo</button>
+    <button id="btn-redo" title="Redo (⇧⌘Z / Ctrl+Y)">↷ Redo</button>
+    <button id="btn-open" title="Open a levels.json from your computer (or drop it on the page)">Open…</button>
+    <button id="btn-revert" title="Throw away the draft and load data/levels.json again">Reload file</button>
+    <button id="btn-save" class="primary" title="Save levels (⌘S / Ctrl+S)">Save levels</button>
+    <input id="file" type="file" accept=".json,application/json" hidden />
+  </header>
 
-  <script src="js/blockers.js"></script>
+  <main class="layout">
+    <aside class="list-pane">
+      <input id="filter" type="search" placeholder="Search name or number…" autocomplete="off" />
+      <div class="row">
+        <button id="btn-add" title="New level after this one">+ New</button>
+        <button id="btn-copy" title="Duplicate the chosen levels">Duplicate</button>
+        <button id="btn-delete" class="danger" title="Delete the chosen levels">Delete</button>
+      </div>
+      <div id="list" class="list" role="listbox" aria-multiselectable="true"></div>
+      <p class="hint">Drag to reorder · ⇧ or ⌘ click to choose several</p>
+    </aside>
+
+    <section class="stage">
+      <div class="toolbar">
+        <div class="group" id="tools">
+          <button data-tool="move" title="Select and drag (V)">Move <kbd>V</kbd></button>
+          <button data-tool="player" title="Click the pitch to add a player (P)">+ Player <kbd>P</kbd></button>
+          <button data-tool="ball" title="Click the pitch to put the ball (B)">Ball <kbd>B</kbd></button>
+        </div>
+        <label>Snap
+          <select id="snap">
+            <option value="0">Off (1 cm)</option>
+            <option value="0.05">5 cm</option>
+            <option value="0.1" selected>10 cm</option>
+            <option value="0.25">25 cm</option>
+            <option value="0.5">50 cm</option>
+            <option value="1">1 m</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="guides" checked /> Guides</label>
+        <span class="spacer"></span>
+        <div class="group">
+          <button id="btn-fit" title="Zoom to this level (F)">Fit level <kbd>F</kbd></button>
+          <button id="btn-box" title="Show the penalty area">Box</button>
+          <button id="btn-half" title="Show the whole half">Half pitch</button>
+        </div>
+      </div>
+      <div class="canvas" id="canvas">
+        <svg id="pitch" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="none"></svg>
+        <div id="cursor" class="readout"></div>
+      </div>
+      <p class="hint">Scroll to zoom · drag the grass to pan · arrows nudge 5 cm (⇧ 50 cm, ⌥ 1 cm) · hold ⌥ while dragging to ignore snap</p>
+    </section>
+
+    <aside class="side">
+      <div class="preview">
+        <h2>Player’s view</h2>
+        <svg id="view" viewBox="0 0 195 422" xmlns="http://www.w3.org/2000/svg"></svg>
+      </div>
+      <div class="panels">
+
+      <section>
+        <h2>Goal <small>click a cell to open or close it</small></h2>
+        <svg id="goal" viewBox="-0.1 -0.1 7.52 2.64" xmlns="http://www.w3.org/2000/svg"></svg>
+        <div class="row">
+          <button id="btn-open-all">Open all</button>
+          <button id="btn-flip">Invert</button>
+        </div>
+      </section>
+
+      <section id="sec-player" hidden>
+        <h2 id="player-title">Player</h2>
+        <div class="fields two" id="player-pos">
+          <label>Left / right (m)<input id="p-x" type="number" step="0.05" /></label>
+          <label>From goal line (m)<input id="p-z" type="number" step="0.05" /></label>
+        </div>
+        <label class="wide">Height <output id="p-h-out"></output>
+          <input id="p-h" type="range" min="1.05" max="2.05" step="0.01" />
+        </label>
+        <div class="row" id="heights">
+          <button data-h="1.35">Crouch</button>
+          <button data-h="1.55">Short</button>
+          <button data-h="1.82">Normal</button>
+          <button data-h="1.95">Tall</button>
+        </div>
+        <div class="row" id="kits"></div>
+        <p class="hint" id="p-info"></p>
+        <div class="row">
+          <button id="btn-player-copy">Duplicate</button>
+          <button id="btn-player-delete" class="danger">Remove</button>
+        </div>
+      </section>
+
+      <section>
+        <h2>Ball</h2>
+        <div class="fields two">
+          <label>Left / right (m)<input id="b-x" type="number" step="0.05" /></label>
+          <label>From goal line (m)<input id="b-z" type="number" step="0.05" /></label>
+        </div>
+        <div class="row">
+          <button id="btn-penalty" title="x 0, 11 m">Penalty spot</button>
+          <button id="btn-centre" title="Keep the distance, move to the middle">Centre it</button>
+        </div>
+        <label class="wide">Spot name<input id="b-label" /></label>
+        <p class="hint" id="b-info"></p>
+      </section>
+
+      <section>
+        <h2>Add a wall</h2>
+        <div class="fields three">
+          <label>Players<input id="w-count" type="number" min="1" max="10" value="4" /></label>
+          <label>From ball (m)<input id="w-dist" type="number" min="1" step="0.05" value="9.15" /></label>
+          <label>Gap (m)<input id="w-gap" type="number" min="0" step="0.05" value="0.1" /></label>
+          <label>Shift (m)<input id="w-shift" type="number" step="0.1" value="0" /></label>
+          <label>Height (m)<input id="w-h" type="number" min="1.05" max="2.05" step="0.01" value="1.82" /></label>
+        </div>
+        <div class="row">
+          <button id="btn-wall">Add wall</button>
+          <button id="btn-clear-players" class="danger">Remove all players</button>
+        </div>
+      </section>
+
+      <section>
+        <h2>Level</h2>
+        <label class="wide">Name<input id="l-name" /></label>
+        <div class="fields two">
+          <label>Balls<input id="l-balls" type="number" min="1" max="30" /></label>
+          <label>Time (seconds)<input id="l-time" type="number" min="30" max="180" /></label>
+        </div>
+        <ul id="problems"></ul>
+      </section>
+      </div>
+    </aside>
+  </main>
+
+  <dialog id="save-dialog">
+    <form method="dialog">
+      <h2>Save levels.json</h2>
+      <label class="wide">Version
+        <input id="s-version" type="number" min="1" step="1" required />
+      </label>
+      <p class="hint" id="s-live"></p>
+      <p id="s-summary"></p>
+      <ul id="s-problems"></ul>
+      <div class="row end">
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="save" class="primary">Save file</button>
+      </div>
+    </form>
+  </dialog>
+
   <script src="js/levels.js"></script>
   <script src="js/editor.js"></script>
 </body>

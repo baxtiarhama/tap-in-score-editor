@@ -1,1108 +1,1036 @@
 /**
- * Hit The Bar — Visual pitch editor (drag ball / blockers, click goal cells)
- *
- * Pitch coords (meters): goal line z=0 at TOP of SVG, +z toward shooter (down).
- * x=0 center, +x right.
+ * Tap In Score — level editor (desktop). The pitch is drawn in real metres:
+ * one SVG unit is one metre, and a player is exactly its collision box.
  */
 (function () {
   'use strict';
 
-  // FIFA half-pitch (meters). Goal line z=0 at top, halfway line z=52.5 at bottom.
-  // Full field is 105 × 68 → this view is exactly one half: 52.5 × 68.
-  const WORLD = {
-    pitchHalfW: 34,
-    halfLen: 52.5,
-    goalWidth: 7.32,
-    // Editor-only: taller than real net so 3×3 cells stay clickable at full-half scale
-    goalDepth: 7.2,
-    // World frame includes runoff so touchlines / halfway sit inside the SVG
-    xMin: -36.5,
-    xMax: 36.5,
-    zMin: -9.0,
-    zMax: 54.5
-  };
+  const L = HTB.Levels;
+  const G = L.GAME;
+  const { clamp, round } = L;
 
-  // Uniform m→px scale so the entire half fills the canvas (true FIFA aspect).
-  const SCALE = 16;
-  const SVG_W = (WORLD.xMax - WORLD.xMin) * SCALE; // ~1168
-  const SVG_H = (WORLD.zMax - WORLD.zMin) * SCALE; // ~955
+  const FILE_URL = 'data/levels.json';
+  const LIVE_URL = 'https://baxtiar.com/levels.json';
+  const DRAFT_KEY = 'htb.editor.draft';
+  const OLD_KEY = 'htb.levels';
+  const KITS = ['#1d4ed8', '#b91c1c', '#047857', '#f59e0b', '#7c3aed'];
 
-  let data = null;
-  let selected = 0;
-  let levelFilter = '';
-  let tool = 'select';
-  let selection = null; // { type: 'ball' } | { type: 'blocker', index }
-  let drag = null;
-  /** Indices into data.levels marked for bulk actions. */
-  const checked = new Set();
-  let lastClickedIndex = 0;
-
-  const svg = document.getElementById('pitch-svg');
-  const gSurface = document.getElementById('pitch-surface');
-  const gLines = document.getElementById('pitch-lines');
-  const gGoal = document.getElementById('goal-group');
-  const gBlockers = document.getElementById('blockers-group');
-  const gBall = document.getElementById('ball-group');
+  const $ = (id) => document.getElementById(id);
+  const pitch = $('pitch');
   const NS = 'http://www.w3.org/2000/svg';
 
-  const els = {
-    list: document.getElementById('level-list'),
-    levelFilter: document.getElementById('level-filter'),
-    levelCount: document.getElementById('level-count'),
-    levelUp: document.getElementById('btn-level-up'),
-    levelDown: document.getElementById('btn-level-down'),
-    selectVisible: document.getElementById('btn-select-visible'),
-    clearSelection: document.getElementById('btn-clear-selection'),
-    bulkDelete: document.getElementById('btn-bulk-delete'),
-    status: document.getElementById('status'),
-    name: document.getElementById('f-name'),
-    balls: document.getElementById('f-balls'),
-    timeLimit: document.getElementById('f-timeLimit'),
-    ballLabel: document.getElementById('f-ball-label'),
-    inspectorEmpty: document.getElementById('inspector-empty'),
-    inspectorBlocker: document.getElementById('inspector-blocker'),
-    inspectorBall: document.getElementById('inspector-ball'),
-    blockerReadout: document.getElementById('blocker-readout'),
-    ballReadout: document.getElementById('ball-readout'),
-    bh: document.getElementById('f-bh'),
-    bhVal: document.getElementById('f-bh-val'),
-    kit: document.getElementById('f-kit'),
-    heightPresets: document.getElementById('height-presets'),
-    importFile: document.getElementById('import-file')
-  };
+  let data = null;
+  let current = 0;
+  let chosen = new Set([0]);
+  let anchor = 0;
+  let filter = '';
+  let tool = 'move';
+  /** Selected things on the pitch. */
+  let sel = { ball: false, players: new Set() };
+  let drag = null;
+  let dirty = false;
+  const history = { undo: [], redo: [] };
+  /** Centre of the view in metres, and pixels per metre. */
+  const view = { x: 0, z: 10, scale: 20 };
 
-  const KIT_COLORS = ['#1d4ed8', '#b91c1c', '#047857', '#f59e0b', '#7c3aed'];
+  const level = () => data.levels[current];
+  const say = (text) => { $('status').textContent = text; };
+  const metres = (v) => `${v.toFixed(2)} m`;
 
-  function normalizePlayer(raw, index) {
-    if (HTB.Blockers && HTB.Blockers.normalizeDef) return HTB.Blockers.normalizeDef(raw, index);
-    return {
-      id: (raw && raw.id) || `P-${index + 1}`,
-      x: Number(raw && raw.x) || 0,
-      z: Number(raw && raw.z) || 4,
-      h: Math.max(1.15, Math.min(2.05, Number(raw && raw.h) || 1.75)),
-      w: 0.42,
-      d: 0.3,
-      kit: Number(raw && raw.kit) || 0
-    };
-  }
-
-  function level() { return data.levels[selected]; }
-  function cols() {
-    return (HTB.Levels && HTB.Levels.GRID_COLS) || 3;
-  }
-  function rows() {
-    return (HTB.Levels && HTB.Levels.GRID_ROWS) || 3;
-  }
-
-  /** Keep pack grid locked to 3×3 while editing. */
-  function lockGrid() {
-    if (!data.grid) data.grid = {};
-    data.grid.cols = cols();
-    data.grid.rows = rows();
-    if (HTB.Levels && HTB.Levels.ensurePoints) {
-      data.grid.points = HTB.Levels.ensurePoints(data.grid.points, cols(), rows());
-    }
-    const lv = level();
-    if (lv && HTB.Levels) {
-      lv.allowedCells = HTB.Levels.ensureMask(lv.allowedCells, cols(), rows());
-    }
-  }
-
-  function setStatus(msg) { els.status.textContent = msg; }
-
-  function worldToSvg(x, z) {
-    return {
-      x: (x - WORLD.xMin) * SCALE,
-      y: (z - WORLD.zMin) * SCALE
-    };
-  }
-
-  function svgToWorld(sx, sy) {
-    return {
-      x: WORLD.xMin + sx / SCALE,
-      z: WORLD.zMin + sy / SCALE
-    };
-  }
-
-  function clientToSvg(clientX, clientY) {
-    const pt = svg.createSVGPoint();
-    pt.x = clientX;
-    pt.y = clientY;
-    const ctm = svg.getScreenCTM().inverse();
-    return pt.matrixTransform(ctm);
-  }
-
-  function clampBall(x, z) {
-    return {
-      x: Math.max(-WORLD.pitchHalfW + 1, Math.min(WORLD.pitchHalfW - 1, x)),
-      z: Math.max(2.5, Math.min(WORLD.halfLen - 1.5, z))
-    };
-  }
-
-  function pointsFor(c, r) {
-    const pts = data.grid.points;
-    if (pts && pts[r] && pts[r][c] != null) return pts[r][c];
-    return 10;
-  }
-
-  function el(name, attrs) {
+  function el(parent, name, attrs, text) {
     const node = document.createElementNS(NS, name);
-    Object.keys(attrs || {}).forEach((k) => node.setAttribute(k, attrs[k]));
+    for (const key in attrs) node.setAttribute(key, attrs[key]);
+    if (text != null) node.textContent = text;
+    parent.appendChild(node);
     return node;
   }
 
-  function line(x0, z0, x1, z1, extra) {
-    const a = worldToSvg(x0, z0);
-    const b = worldToSvg(x1, z1);
-    return el('line', Object.assign({
-      x1: a.x, y1: a.y, x2: b.x, y2: b.y,
-      stroke: '#f8fafc', 'stroke-width': '2.5', 'stroke-linecap': 'square', fill: 'none'
-    }, extra || {}));
-  }
+  // ---- State, history, draft ----
 
-  function box(x0, z0, x1, z1, extra) {
-    const a = worldToSvg(x0, z0);
-    const b = worldToSvg(x1, z1);
-    return el('rect', Object.assign({
-      x: Math.min(a.x, b.x),
-      y: Math.min(a.y, b.y),
-      width: Math.abs(b.x - a.x),
-      height: Math.abs(b.y - a.y),
-      fill: 'none',
-      stroke: '#f8fafc',
-      'stroke-width': '2.5'
-    }, extra || {}));
-  }
+  const snapshot = () => JSON.stringify({ levels: data.levels, current });
 
-  function drawSurface() {
-    gSurface.innerHTML = '';
-    const W = WORLD.pitchHalfW;
-    const L = WORLD.halfLen;
-
-    // Runoff apron (outside touchlines)
-    const apron = worldToSvg(WORLD.xMin, WORLD.zMin);
-    gSurface.appendChild(el('rect', {
-      x: apron.x, y: apron.y, width: SVG_W, height: SVG_H,
-      fill: '#0f6b35'
-    }));
-
-    // Full half-pitch grass (goal line → halfway)
-    const a = worldToSvg(-W, 0);
-    const b = worldToSvg(W, L);
-    const x = Math.min(a.x, b.x);
-    const y = Math.min(a.y, b.y);
-    const w = Math.abs(b.x - a.x);
-    const h = Math.abs(b.y - a.y);
-
-    gSurface.appendChild(el('rect', {
-      x, y, width: w, height: h, fill: 'url(#mow)', stroke: 'none'
-    }));
-
-    // Soft edge vignette
-    gSurface.appendChild(el('rect', {
-      x, y, width: w, height: h,
-      fill: 'none', stroke: 'rgba(0,0,0,0.28)', 'stroke-width': '14'
-    }));
-  }
-
-  function drawPitchLines() {
-    gLines.innerHTML = '';
-    const W = WORLD.pitchHalfW;
-    const L = WORLD.halfLen;
-    const ink = '#f8fafc';
-
-    // Outer half-pitch boundary (touchlines + goal line + halfway)
-    gLines.appendChild(box(-W, 0, W, L, { 'stroke-width': '4', stroke: ink }));
-
-    // Goal line emphasis
-    gLines.appendChild(line(-W, 0, W, 0, { 'stroke-width': '4.5', stroke: ink }));
-
-    // Halfway line
-    gLines.appendChild(line(-W, L, W, L, { 'stroke-width': '4.5', stroke: ink }));
-
-    // Center circle (half inside this half) + kick-off spot
-    const mid = worldToSvg(0, L);
-    const rCirc = 9.15 * SCALE;
-    gLines.appendChild(el('path', {
-      d: `M ${mid.x - rCirc} ${mid.y} A ${rCirc} ${rCirc} 0 0 1 ${mid.x + rCirc} ${mid.y}`,
-      fill: 'rgba(248,250,252,0.06)', stroke: ink, 'stroke-width': '3'
-    }));
-    gLines.appendChild(el('circle', {
-      cx: mid.x, cy: mid.y, r: 4, fill: ink
-    }));
-
-    // Penalty area 40.32 × 16.5
-    gLines.appendChild(box(-20.16, 0, 20.16, 16.5, { 'stroke-width': '3', stroke: ink }));
-    // Goal area 18.32 × 5.5
-    gLines.appendChild(box(-9.16, 0, 9.16, 5.5, { 'stroke-width': '3', stroke: ink }));
-
-    // Penalty spot (11m)
-    const spot = worldToSvg(0, 11);
-    gLines.appendChild(el('circle', {
-      cx: spot.x, cy: spot.y, r: 3.5, fill: ink
-    }));
-
-    // Penalty arc (outside the box, 9.15m from spot)
-    const arcR = 9.15 * SCALE;
-    const boxEdge = worldToSvg(0, 16.5).y;
-    const ang = Math.acos(Math.min(1, Math.max(-1, (boxEdge - spot.y) / arcR)));
-    const x0 = spot.x + Math.sin(ang) * arcR;
-    const x1 = spot.x - Math.sin(ang) * arcR;
-    const yA = spot.y + Math.cos(ang) * arcR;
-    gLines.appendChild(el('path', {
-      d: `M ${x1} ${yA} A ${arcR} ${arcR} 0 0 0 ${x0} ${yA}`,
-      fill: 'none', stroke: ink, 'stroke-width': '3'
-    }));
-
-    // Corner arcs (1m)
-    const cornerR = 1 * SCALE;
-    const tl = worldToSvg(-W, 0);
-    const tr = worldToSvg(W, 0);
-    gLines.appendChild(el('path', {
-      d: `M ${tl.x} ${tl.y + cornerR} A ${cornerR} ${cornerR} 0 0 1 ${tl.x + cornerR} ${tl.y}`,
-      fill: 'none', stroke: ink, 'stroke-width': '3'
-    }));
-    gLines.appendChild(el('path', {
-      d: `M ${tr.x - cornerR} ${tr.y} A ${cornerR} ${cornerR} 0 0 1 ${tr.x} ${tr.y + cornerR}`,
-      fill: 'none', stroke: '#f8fafc', 'stroke-width': '3'
-    }));
-
-    // Goal mouth on goal line
-    gLines.appendChild(line(-WORLD.goalWidth / 2, 0, WORLD.goalWidth / 2, 0, {
-      'stroke-width': '6', stroke: '#ffffff'
-    }));
-
-    // Side distance marks along the left touchline (full half)
-    [
-      { z: 0, text: '0' },
-      { z: 5.5, text: '5.5' },
-      { z: 11, text: '11' },
-      { z: 16.5, text: '16.5' },
-      { z: 30, text: '30' },
-      { z: 40, text: '40' },
-      { z: 52.5, text: '52.5 · halfway' }
-    ].forEach(({ z, text }) => {
-      const p = worldToSvg(-W, z);
-      gLines.appendChild(el('line', {
-        x1: p.x - 10, y1: p.y, x2: p.x, y2: p.y,
-        stroke: 'rgba(248,250,252,0.55)', 'stroke-width': '2'
-      }));
-      const t = el('text', {
-        x: p.x - 14, y: p.y + 4,
-        'text-anchor': 'end',
-        fill: 'rgba(248,250,252,0.55)',
-        'font-size': '12',
-        'font-weight': '700'
-      });
-      t.textContent = text;
-      gLines.appendChild(t);
-    });
-
-    // Halfway label centered on the line
-    const halfLabel = el('text', {
-      x: mid.x,
-      y: mid.y - rCirc - 10,
-      'text-anchor': 'middle',
-      fill: 'rgba(248,250,252,0.7)',
-      'font-size': '14',
-      'font-weight': '800',
-      'letter-spacing': '0.14em'
-    });
-    halfLabel.textContent = 'HALFWAY';
-    gLines.appendChild(halfLabel);
-  }
-
-  function drawGoal() {
-    gGoal.innerHTML = '';
-    lockGrid();
-    const lv = level();
-    const cN = cols();
-    const rN = rows();
-    lv.allowedCells = HTB.Levels.ensureMask(lv.allowedCells, cN, rN);
-
-    const left = -WORLD.goalWidth / 2;
-    const topZ = -WORLD.goalDepth;
-    const cellW = WORLD.goalWidth / cN;
-    const cellD = WORLD.goalDepth / rN;
-
-    // Net / mouth backdrop
-    const netA = worldToSvg(left, topZ);
-    const netB = worldToSvg(WORLD.goalWidth / 2, 0);
-    gGoal.appendChild(el('rect', {
-      x: netA.x - 6,
-      y: netA.y - 6,
-      width: (netB.x - netA.x) + 12,
-      height: (netB.y - netA.y) + 10,
-      rx: '6',
-      fill: 'url(#net)',
-      stroke: 'none',
-      opacity: '0.9'
-    }));
-    gGoal.appendChild(el('rect', {
-      x: netA.x - 6,
-      y: netA.y - 6,
-      width: (netB.x - netA.x) + 12,
-      height: (netB.y - netA.y) + 10,
-      rx: '6',
-      fill: 'rgba(8, 20, 36, 0.35)',
-      stroke: '#f8fafc',
-      'stroke-width': '5'
-    }));
-
-    // Posts thickness
-    const postW = 5;
-    gGoal.appendChild(el('rect', {
-      x: netA.x - 8, y: netA.y - 6,
-      width: postW, height: (netB.y - netA.y) + 10,
-      fill: '#f8fafc', rx: '2'
-    }));
-    gGoal.appendChild(el('rect', {
-      x: netB.x + 3, y: netA.y - 6,
-      width: postW, height: (netB.y - netA.y) + 10,
-      fill: '#f8fafc', rx: '2'
-    }));
-    gGoal.appendChild(el('rect', {
-      x: netA.x - 8, y: netA.y - 8,
-      width: (netB.x - netA.x) + 16, height: postW,
-      fill: '#f8fafc', rx: '2'
-    }));
-
-    const label = el('text', {
-      x: worldToSvg(0, topZ - 0.35).x,
-      y: worldToSvg(0, topZ - 0.35).y,
-      'text-anchor': 'middle',
-      fill: 'rgba(248,250,252,0.75)',
-      'font-size': '15',
-      'font-weight': '800',
-      'letter-spacing': '0.12em'
-    });
-    label.textContent = 'GOAL';
-    gGoal.appendChild(label);
-
-    for (let row = rN - 1; row >= 0; row--) {
-      for (let col = 0; col < cN; col++) {
-        const on = !!lv.allowedCells[row][col];
-        const x0 = left + col * cellW;
-        const z0 = topZ + (rN - 1 - row) * cellD;
-        const a = worldToSvg(x0, z0);
-        const b = worldToSvg(x0 + cellW, z0 + cellD);
-        const rect = el('rect', {
-          class: 'goal-cell',
-          x: a.x + 1.5,
-          y: a.y + 1.5,
-          width: Math.max(2, b.x - a.x - 3),
-          height: Math.max(2, b.y - a.y - 3),
-          rx: '3',
-          fill: on ? 'rgba(52, 211, 153, 0.78)' : 'rgba(15, 23, 42, 0.82)',
-          stroke: on ? 'rgba(167, 243, 208, 0.95)' : 'rgba(251, 113, 133, 0.7)',
-          'stroke-width': '1.8'
-        });
-        rect.dataset.col = String(col);
-        rect.dataset.row = String(row);
-
-        const fontSize = Math.max(11, Math.min(18, Math.min(b.x - a.x, b.y - a.y) * 0.42));
-        const txt = el('text', {
-          x: (a.x + b.x) / 2,
-          y: (a.y + b.y) / 2 + fontSize * 0.32,
-          'text-anchor': 'middle',
-          'font-size': String(fontSize),
-          'font-weight': '900',
-          fill: on ? '#022c22' : '#cbd5e1',
-          'pointer-events': 'none'
-        });
-        txt.textContent = on ? String(pointsFor(col, row)) : '×';
-
-        rect.addEventListener('pointerdown', (e) => {
-          e.stopPropagation();
-          lv.allowedCells[row][col] = on ? 0 : 1;
-          drawGoal();
-          renderList();
-          setStatus(on ? 'Cell closed (wall)' : 'Cell opened (scores)');
-        });
-
-        gGoal.appendChild(rect);
-        gGoal.appendChild(txt);
-      }
+  function storeDraft() {
+    try {
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({ dirty, data }));
+    } catch (e) {
+      say('Could not keep a draft in this browser. Save the file often.');
     }
   }
 
-  function drawBlockers() {
-    gBlockers.innerHTML = '';
+  function remember(before) {
+    history.undo.push(before);
+    if (history.undo.length > 150) history.undo.shift();
+    history.redo.length = 0;
+  }
+
+  function changed() {
+    dirty = true;
+    storeDraft();
+    say('Draft kept in this browser');
+    render();
+  }
+
+  /** Every edit goes through here so it can be undone. */
+  function edit(change) {
+    const before = snapshot();
+    change();
+    if (snapshot() === before) return render();
+    remember(before);
+    changed();
+  }
+
+  function step(from, to) {
+    if (!from.length) return;
+    to.push(snapshot());
+    const state = JSON.parse(from.pop());
+    data.levels = state.levels;
+    const next = clamp(state.current, 0, data.levels.length - 1);
+    // Keep what was selected, as long as it is still there.
+    const count = data.levels[next].blockers.length;
+    sel = next === current
+      ? { ball: sel.ball, players: new Set([...sel.players].filter((i) => i < count)) }
+      : { ball: false, players: new Set() };
+    current = next;
+    chosen = new Set([current]);
+    changed();
+  }
+
+  function open(next, note) {
+    data = next;
+    current = 0;
+    chosen = new Set([0]);
+    sel = { ball: false, players: new Set() };
+    history.undo.length = history.redo.length = 0;
+    fit();
+    say(note);
+  }
+
+  function go(index) {
+    current = clamp(index, 0, data.levels.length - 1);
+    chosen = new Set([current]);
+    anchor = current;
+    sel = { ball: false, players: new Set() };
+    fit();
+    const row = $('list').querySelector('.current');
+    if (row) row.scrollIntoView({ block: 'nearest' });
+  }
+
+  // ---- View ----
+
+  function frame(minX, maxX, minZ, maxZ) {
+    const w = pitch.clientWidth || 800;
+    const h = pitch.clientHeight || 600;
+    view.x = (minX + maxX) / 2;
+    view.z = (minZ + maxZ) / 2;
+    view.scale = clamp(Math.min(w / (maxX - minX), h / (maxZ - minZ)), 6, 400);
+    render();
+  }
+
+  function fit() {
     const lv = level();
-    lv.blockers = lv.blockers.map((b, i) => normalizePlayer(b, i));
+    const xs = [-G.goalWidth / 2, G.goalWidth / 2, lv.ball.x, ...lv.blockers.map((b) => b.x)];
+    const zs = [-G.goalDepth, lv.ball.z, ...lv.blockers.map((b) => b.z)];
+    frame(Math.min(...xs) - 2, Math.max(...xs) + 2, Math.min(...zs) - 1.5, Math.max(...zs) + 2.5);
+  }
+
+  function worldAt(event) {
+    const box = pitch.getBoundingClientRect();
+    return {
+      x: view.x + (event.clientX - box.left - box.width / 2) / view.scale,
+      z: view.z + (event.clientY - box.top - box.height / 2) / view.scale,
+    };
+  }
+
+  /** Snap to the grid, and to the centre line and penalty spot when close. */
+  function snap(p, free) {
+    const size = Number($('snap').value);
+    const to = (v) => (size && !free ? Math.round(v / size) * size : Math.round(v * 100) / 100);
+    const out = { x: to(p.x), z: to(p.z) };
+    if (!free && $('guides').checked) {
+      const near = 8 / view.scale;
+      if (Math.abs(p.x) < near) out.x = 0;
+      for (const z of [5.5, G.penaltySpot, 16.5]) if (Math.abs(p.z - z) < near) out.z = z;
+    }
+    return { x: round(out.x), z: round(out.z) };
+  }
+
+  const onPitch = (p) => ({
+    x: clamp(p.x, -G.pitchHalfW, G.pitchHalfW),
+    z: clamp(p.z, 0.2, G.halfLen),
+  });
+
+  // ---- Pitch drawing ----
+
+  function drawPitch() {
+    const w = (pitch.clientWidth || 800) / view.scale;
+    const h = (pitch.clientHeight || 600) / view.scale;
+    const x0 = view.x - w / 2;
+    const z0 = view.z - h / 2;
+    const px = (n) => n / view.scale;
+    pitch.setAttribute('viewBox', `${x0} ${z0} ${w} ${h}`);
+    pitch.textContent = '';
+    const line = (x1, y1, x2, y2, stroke, width, more) =>
+      el(pitch, 'line', { x1, y1, x2, y2, stroke, 'stroke-width': width || 1, ...more });
+    const text = (x, y, value, size, more) =>
+      el(pitch, 'text', { x, y, fill: '#fff', 'font-size': px(size || 11), 'text-anchor': 'middle', 'font-weight': 600, ...more }, value);
+
+    el(pitch, 'rect', { x: x0, y: z0, width: w, height: h, fill: '#0d5a2d' });
+    for (let z = 0; z < G.halfLen; z += 5.5) {
+      el(pitch, 'rect', {
+        x: -G.pitchHalfW, y: z, width: G.pitchHalfW * 2, height: Math.min(5.5, G.halfLen - z),
+        fill: Math.round(z / 5.5) % 2 ? '#178a42' : '#1b9748',
+      });
+    }
+
+    // Metre grid, only when it is large enough to read.
+    if (view.scale >= 24) {
+      for (let x = Math.ceil(x0); x <= x0 + w; x++) line(x, z0, x, z0 + h, 'rgba(255,255,255,.09)');
+      for (let z = Math.ceil(z0); z <= z0 + h; z++) line(x0, z, x0 + w, z, 'rgba(255,255,255,.09)');
+    }
+
+    const white = '#f8fafc';
+    const chalk = { fill: 'none', stroke: white, 'stroke-width': 2 };
+    el(pitch, 'rect', { x: -G.pitchHalfW, y: 0, width: 68, height: G.halfLen, ...chalk });
+    el(pitch, 'rect', { x: -20.16, y: 0, width: 40.32, height: 16.5, ...chalk });
+    el(pitch, 'rect', { x: -9.16, y: 0, width: 18.32, height: 5.5, ...chalk });
+    el(pitch, 'circle', { cx: 0, cy: G.penaltySpot, r: 0.12, fill: white });
+    const edge = Math.sqrt(9.15 ** 2 - 5.5 ** 2);
+    el(pitch, 'path', { d: `M ${-edge} 16.5 A 9.15 9.15 0 0 0 ${edge} 16.5`, ...chalk });
+    el(pitch, 'path', { d: `M -9.15 ${G.halfLen} A 9.15 9.15 0 0 1 9.15 ${G.halfLen}`, ...chalk });
+
+    // Goal, seen from above, to scale.
+    const post = G.goalWidth / 2;
+    el(pitch, 'rect', { x: -post, y: -G.goalDepth, width: G.goalWidth, height: G.goalDepth, fill: 'rgba(255,255,255,.14)', stroke: white, 'stroke-width': 2 });
+    for (let c = 0; c < 3; c++) {
+      const open = level().allowedCells.some((r) => r[c]);
+      el(pitch, 'rect', { x: -post + (c * G.goalWidth) / 3, y: -0.3, width: G.goalWidth / 3, height: 0.3, fill: open ? '#34d399' : '#475569', stroke: white, 'stroke-width': 1 });
+    }
+    el(pitch, 'circle', { cx: -post, cy: 0, r: 0.085, fill: white });
+    el(pitch, 'circle', { cx: post, cy: 0, r: 0.085, fill: white });
+
+    const lv = level();
+    const ball = lv.ball;
+    const range = Math.hypot(ball.x, ball.z);
+
+    if ($('guides').checked) {
+      const dash = { 'stroke-dasharray': '6 5' };
+      line(ball.x, ball.z, -post, 0, 'rgba(255,255,255,.55)', 1, dash);
+      line(ball.x, ball.z, post, 0, 'rgba(255,255,255,.55)', 1, dash);
+      line(ball.x, ball.z, 0, 0, '#fde047', 1.5, dash);
+      el(pitch, 'circle', { cx: ball.x, cy: ball.z, r: 9.15, fill: 'none', stroke: 'rgba(253,224,71,.5)', 'stroke-dasharray': '3 6' });
+      text(ball.x / 2 + px(28), ball.z / 2, metres(range), 12, { fill: '#fde047' });
+      text(Math.max(0.12, px(2)) + px(5), G.penaltySpot + px(4), 'penalty spot', 10, { 'text-anchor': 'start', fill: 'rgba(255,255,255,.65)' });
+    }
+
     lv.blockers.forEach((b, i) => {
-      const p = worldToSvg(b.x, b.z);
-      const selectedBlk = selection && selection.type === 'blocker' && selection.index === i;
-      const kit = KIT_COLORS[(b.kit || 0) % KIT_COLORS.length];
-      // Top-down footprint scales mildly with height so tall players read larger
-      const r = 7 + (Number(b.h) - 1.35) * 10;
-
-      const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-      g.dataset.index = String(i);
-
-      const body = document.createElementNS('http://www.w3.org/2000/svg', 'ellipse');
-      body.setAttribute('class', 'blocker-shape' + (selectedBlk ? ' selected' : ''));
-      body.setAttribute('cx', p.x);
-      body.setAttribute('cy', p.y + r * 0.15);
-      body.setAttribute('rx', r * 0.72);
-      body.setAttribute('ry', r * 0.95);
-      body.setAttribute('fill', kit);
-      body.setAttribute('stroke', selectedBlk ? '#fff' : 'rgba(15,23,42,0.85)');
-      body.setAttribute('stroke-width', selectedBlk ? '3' : '2');
-      body.setAttribute('filter', 'url(#soft)');
-      body.dataset.index = String(i);
-
-      const head = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-      head.setAttribute('cx', p.x);
-      head.setAttribute('cy', p.y - r * 0.55);
-      head.setAttribute('r', r * 0.42);
-      head.setAttribute('fill', '#e8b898');
-      head.setAttribute('stroke', 'rgba(15,23,42,0.5)');
-      head.setAttribute('stroke-width', '1.5');
-      head.setAttribute('pointer-events', 'none');
-
-      const badge = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-      badge.setAttribute('x', p.x);
-      badge.setAttribute('y', p.y + r + 14);
-      badge.setAttribute('text-anchor', 'middle');
-      badge.setAttribute('fill', 'rgba(248,250,252,0.9)');
-      badge.setAttribute('font-size', '11');
-      badge.setAttribute('font-weight', '800');
-      badge.setAttribute('pointer-events', 'none');
-      badge.textContent = `${Number(b.h).toFixed(2)}m`;
-
-      g.appendChild(body);
-      g.appendChild(head);
-      g.appendChild(badge);
-      gBlockers.appendChild(g);
-
-      body.addEventListener('pointerdown', (e) => {
-        e.stopPropagation();
-        e.preventDefault();
-        if (tool === 'blocker') return;
-        selection = { type: 'blocker', index: i };
-        const pt = clientToSvg(e.clientX, e.clientY);
-        const world = svgToWorld(pt.x, pt.y);
-        drag = {
-          kind: 'blocker',
-          index: i,
-          ox: world.x - b.x,
-          oz: world.z - b.z
-        };
-        body.classList.add('dragging');
-        body.setPointerCapture(e.pointerId);
-        updateInspector();
-        drawBlockers();
+      const on = sel.players.has(i);
+      const width = L.blockerWidth(b.h);
+      el(pitch, 'rect', {
+        x: b.x - width / 2, y: b.z - G.blockerDepth / 2, width, height: G.blockerDepth,
+        fill: KITS[((b.kit % 5) + 5) % 5], stroke: on ? '#fde047' : '#fff', 'stroke-width': on ? 3 : 1.5,
       });
+      el(pitch, 'circle', { cx: b.x, cy: b.z, r: px(1.6), fill: '#fff' });
+      if (on) el(pitch, 'circle', { cx: b.x, cy: b.z, r: Math.max(0.36, px(11)), fill: 'none', stroke: '#fde047', 'stroke-dasharray': '3 3' });
+      if (view.scale >= 45 || (on && sel.players.size === 1)) text(b.x, b.z + G.blockerDepth / 2 + px(13), `${b.h.toFixed(2)}`, 10);
     });
+
+    // The ball at its game size, with a ring so it stays easy to grab.
+    el(pitch, 'circle', { cx: ball.x, cy: ball.z, r: G.ballRadius, fill: '#fff', stroke: '#0f172a', 'stroke-width': 1.5 });
+    el(pitch, 'circle', { cx: ball.x, cy: ball.z, r: Math.max(G.ballRadius * 1.8, px(9)), fill: 'none', stroke: sel.ball ? '#fde047' : 'rgba(255,255,255,.75)', 'stroke-width': sel.ball ? 2.5 : 1.2 });
+    el(pitch, 'circle', { cx: ball.x, cy: ball.z, r: px(1.6), fill: '#0f172a' });
+
+    if (drag && drag.moved && drag.kind === 'move') {
+      const p = drag.lead();
+      line(p.x, z0, p.x, z0 + h, '#38bdf8', 1, { 'stroke-dasharray': '2 4' });
+      line(x0, p.z, x0 + w, p.z, '#38bdf8', 1, { 'stroke-dasharray': '2 4' });
+    }
+    if (drag && drag.kind === 'box' && drag.to) {
+      el(pitch, 'rect', {
+        x: Math.min(drag.from.x, drag.to.x), y: Math.min(drag.from.z, drag.to.z),
+        width: Math.abs(drag.to.x - drag.from.x), height: Math.abs(drag.to.z - drag.from.z),
+        fill: 'rgba(56,189,248,.15)', stroke: '#38bdf8',
+      });
+    }
   }
 
-  function drawBall() {
-    gBall.innerHTML = '';
+  // ---- What the player sees ----
+
+  function drawView() {
+    const svg = $('view');
+    const W = 195;
+    const H = 422;
+    svg.textContent = '';
     const lv = level();
-    const p = worldToSvg(lv.ball.x, lv.ball.z);
-    const selectedBall = selection && selection.type === 'ball';
-
-    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    const ring = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-    ring.setAttribute('cx', p.x);
-    ring.setAttribute('cy', p.y);
-    ring.setAttribute('r', selectedBall ? 16 : 13);
-    ring.setAttribute('fill', 'none');
-    ring.setAttribute('stroke', selectedBall ? '#38bdf8' : 'rgba(255,255,255,0.4)');
-    ring.setAttribute('stroke-width', selectedBall ? '2.5' : '1.8');
-    ring.setAttribute('stroke-dasharray', selectedBall ? '0' : '3 3');
-
-    const ball = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-    ball.setAttribute('class', 'ball-shape');
-    ball.setAttribute('cx', p.x);
-    ball.setAttribute('cy', p.y);
-    ball.setAttribute('r', 9);
-    ball.setAttribute('fill', '#f8fafc');
-    ball.setAttribute('stroke', '#0f172a');
-    ball.setAttribute('stroke-width', '2');
-    ball.setAttribute('filter', 'url(#soft)');
-
-    const tag = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-    tag.setAttribute('x', p.x);
-    tag.setAttribute('y', p.y + 22);
-    tag.setAttribute('text-anchor', 'middle');
-    tag.setAttribute('fill', 'rgba(248,250,252,0.85)');
-    tag.setAttribute('font-size', '12');
-    tag.setAttribute('font-weight', '700');
-    tag.setAttribute('pointer-events', 'none');
-    tag.textContent = `${lv.ball.x.toFixed(1)}, ${lv.ball.z.toFixed(1)}m`;
-
-    g.appendChild(ring);
-    g.appendChild(ball);
-    g.appendChild(tag);
-    gBall.appendChild(g);
-
-    ball.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
-      e.preventDefault();
-      selection = { type: 'ball' };
-      const pt = clientToSvg(e.clientX, e.clientY);
-      const world = svgToWorld(pt.x, pt.y);
-      drag = {
-        kind: 'ball',
-        ox: world.x - lv.ball.x,
-        oz: world.z - lv.ball.z
-      };
-      ball.classList.add('dragging');
-      ball.setPointerCapture(e.pointerId);
-      updateInspector();
-      drawBall();
-    });
-  }
-
-  function renderPitch() {
-    drawSurface();
-    drawPitchLines();
-    drawGoal();
-    drawBlockers();
-    drawBall();
-  }
-
-  function levelTimeLimit(lv) {
-    return Math.max(30, Math.min(180, Number(lv.timeLimit) || 90));
-  }
-
-  function visibleLevelIndices() {
-    const q = levelFilter.trim().toLowerCase();
-    const out = [];
-    data.levels.forEach((lv, i) => {
-      const hay = `${lv.name || ''} ${lv.id || ''}`.toLowerCase();
-      if (q && !hay.includes(q)) return;
-      out.push(i);
-    });
-    return out;
-  }
-
-  function pruneChecked() {
-    if (!data) {
-      checked.clear();
-      return;
-    }
-    for (const i of [...checked]) {
-      if (i < 0 || i >= data.levels.length) checked.delete(i);
-    }
-  }
-
-  function updateBulkBar() {
-    pruneChecked();
-    const n = checked.size;
-    const visible = visibleLevelIndices();
-    const visibleChecked = visible.filter((i) => checked.has(i)).length;
-    if (els.bulkDelete) {
-      els.bulkDelete.disabled = n === 0;
-      els.bulkDelete.textContent = n ? `Delete selected (${n})` : 'Delete selected';
-    }
-    if (els.clearSelection) els.clearSelection.disabled = n === 0;
-    if (els.selectVisible) {
-      els.selectVisible.indeterminate = visibleChecked > 0 && visibleChecked < visible.length;
-      els.selectVisible.checked = visible.length > 0 && visibleChecked === visible.length;
-    }
-    if (els.levelCount) {
-      els.levelCount.textContent = data
-        ? `(${data.levels.length}${n ? ` · ${n} sel` : ''})`
-        : '';
-    }
-  }
-
-  function setChecked(index, on) {
-    if (on) checked.add(index);
-    else checked.delete(index);
-  }
-
-  function toggleCheckedRange(from, to, on) {
-    const a = Math.min(from, to);
-    const b = Math.max(from, to);
-    for (let i = a; i <= b; i++) setChecked(i, on);
-  }
-
-  function renderList() {
-    els.list.innerHTML = '';
-    const visible = visibleLevelIndices();
-    visible.forEach((i) => {
-      const lv = data.levels[i];
-      const row = document.createElement('div');
-      row.className =
-        'pe-level-item' +
-        (i === selected ? ' active' : '') +
-        (checked.has(i) ? ' checked' : '');
-      row.setAttribute('role', 'option');
-      row.setAttribute('aria-selected', i === selected ? 'true' : 'false');
-
-      const box = document.createElement('input');
-      box.type = 'checkbox';
-      box.className = 'pe-level-check';
-      box.checked = checked.has(i);
-      box.title = 'Select for bulk delete';
-      box.addEventListener('click', (e) => e.stopPropagation());
-      box.addEventListener('change', (e) => {
-        e.stopPropagation();
-        setChecked(i, e.target.checked);
-        lastClickedIndex = i;
-        renderList();
-      });
-
-      const body = document.createElement('button');
-      body.type = 'button';
-      body.className = 'pe-level-open';
-      body.innerHTML =
-        `<strong>${lv.name || 'Untitled'}</strong>` +
-        `<span class="pe-level-meta">#${i + 1} · ${levelTimeLimit(lv)}s · ${lv.balls} balls</span>`;
-      body.addEventListener('click', (e) => {
-        if (e.shiftKey || e.metaKey || e.ctrlKey) {
-          if (e.shiftKey) {
-            const turnOn = !checked.has(i);
-            toggleCheckedRange(lastClickedIndex, i, turnOn);
-          } else {
-            setChecked(i, !checked.has(i));
-          }
-          lastClickedIndex = i;
-          renderList();
-          return;
+    const p = L.projector(L.camera(lv.ball), W, H);
+    const near = 0.3;
+    /** Clip to the front of the camera, then project. */
+    const shape = (points, attrs, closed = true) => {
+      const out = [];
+      const count = closed ? points.length : points.length - 1;
+      for (let i = 0; i < count; i++) {
+        const a = points[i];
+        const b = points[(i + 1) % points.length];
+        const da = p.depthOf(a);
+        const db = p.depthOf(b);
+        if (da >= near) out.push(a);
+        if ((da >= near) !== (db >= near)) {
+          const t = (near - da) / (db - da);
+          out.push(a.map((v, k) => v + (b[k] - v) * t));
         }
-        commitMeta();
-        selected = i;
-        lastClickedIndex = i;
-        selection = null;
-        renderAll();
-      });
+      }
+      if (!closed && p.depthOf(points[points.length - 1]) >= near) out.push(points[points.length - 1]);
+      if (out.length < 2) return;
+      el(svg, closed ? 'polygon' : 'polyline', { points: out.map((q) => p.screen(q).join(',')).join(' '), ...attrs });
+    };
+    const ground = (coords, attrs, closed) => shape(coords.map(([x, z]) => [x, 0, z]), attrs, closed);
+    const chalk = { fill: 'none', stroke: '#fff', 'stroke-width': 0.8 };
 
-      row.appendChild(box);
-      row.appendChild(body);
-      els.list.appendChild(row);
-    });
-    if (!visible.length) {
-      const empty = document.createElement('p');
-      empty.className = 'pe-hint';
-      empty.textContent = levelFilter.trim()
-        ? 'No levels match this filter.'
-        : 'No levels in pack.';
-      els.list.appendChild(empty);
-    }
-    updateOrderButtons();
-    updateBulkBar();
-  }
+    ground([[-40, -6], [40, -6], [40, 60], [-40, 60]], { fill: '#1c8f45' });
+    ground([[-34, 60], [-34, 0], [34, 0], [34, 60]], chalk, false);
+    ground([[-20.16, 0], [-20.16, 16.5], [20.16, 16.5], [20.16, 0]], chalk, false);
+    ground([[-9.16, 0], [-9.16, 5.5], [9.16, 5.5], [9.16, 0]], chalk, false);
+    ground([...Array(13)].map((_, i) => {
+      const a = ((i - 6) / 6) * Math.acos(5.5 / 9.15);
+      return [9.15 * Math.sin(a), 11 + 9.15 * Math.cos(a)];
+    }), chalk, false);
+    ground([...Array(9)].map((_, i) => [0.12 * Math.cos(i * 0.7854), 11 + 0.12 * Math.sin(i * 0.7854)]), { fill: '#fff' });
 
-  function updateOrderButtons() {
-    if (els.levelUp) els.levelUp.disabled = selected <= 0;
-    if (els.levelDown) els.levelDown.disabled = !data || selected >= data.levels.length - 1;
-  }
+    const half = G.goalWidth / 2;
+    lv.allowedCells.forEach((row, r) => row.forEach((open, c) => {
+      const x = -half + (c * G.goalWidth) / 3;
+      const y = (r * G.goalHeight) / 3;
+      const x1 = x + G.goalWidth / 3;
+      const y1 = y + G.goalHeight / 3;
+      shape([[x, y, 0], [x1, y, 0], [x1, y1, 0], [x, y1, 0]], open
+        ? { fill: 'rgba(52,211,153,.18)', stroke: 'rgba(255,255,255,.4)', 'stroke-width': 0.4 }
+        : { fill: '#5b4636', stroke: '#2c2018', 'stroke-width': 0.6 });
+    }));
+    shape([[-half, 0, 0], [-half, G.goalHeight, 0], [half, G.goalHeight, 0], [half, 0, 0]], { fill: 'none', stroke: '#fff', 'stroke-width': 2 }, false);
 
-  function clearChecked() {
-    checked.clear();
-    updateBulkBar();
-  }
-
-  function deleteLevelsAt(indices) {
-    const unique = [...new Set(indices)].filter((i) => i >= 0 && i < data.levels.length).sort((a, b) => b - a);
-    if (!unique.length) return 0;
-    if (data.levels.length - unique.length < 1) {
-      setStatus('Keep at least one level');
-      return 0;
-    }
-    commitMeta();
-    const removing = new Set(unique);
-    unique.forEach((i) => data.levels.splice(i, 1));
-    // Remap selection / checked after removals
-    let nextSelected = selected;
-    if (removing.has(selected)) {
-      nextSelected = Math.min(...unique);
-    } else {
-      nextSelected -= unique.filter((i) => i < selected).length;
-    }
-    selected = Math.max(0, Math.min(nextSelected, data.levels.length - 1));
-    checked.clear();
-    selection = null;
-    lastClickedIndex = selected;
-    return unique.length;
-  }
-
-  function moveLevel(delta) {
-    const newIdx = selected + delta;
-    if (!data || newIdx < 0 || newIdx >= data.levels.length) return;
-    commitMeta();
-    const levels = data.levels;
-    const from = selected;
-    const selHad = checked.has(from);
-    const otherHad = checked.has(newIdx);
-    const tmp = levels[from];
-    levels[from] = levels[newIdx];
-    levels[newIdx] = tmp;
-    checked.delete(from);
-    checked.delete(newIdx);
-    if (selHad) checked.add(newIdx);
-    if (otherHad) checked.add(from);
-    selected = newIdx;
-    lastClickedIndex = newIdx;
-    renderAll();
-    setStatus(delta < 0 ? 'Level moved up' : 'Level moved down');
-  }
-
-  function renderMeta() {
-    const lv = level();
-    els.name.value = lv.name;
-    els.balls.value = lv.balls;
-    if (els.timeLimit) els.timeLimit.value = levelTimeLimit(lv);
-    els.ballLabel.value = lv.ball.label || '';
-  }
-
-  function updateInspector() {
-    els.inspectorEmpty.classList.add('hidden');
-    els.inspectorBlocker.classList.add('hidden');
-    els.inspectorBall.classList.add('hidden');
-
-    if (!selection) {
-      els.inspectorEmpty.classList.remove('hidden');
-      return;
-    }
-    if (selection.type === 'ball') {
-      const lv = level();
-      els.inspectorBall.classList.remove('hidden');
-      els.ballReadout.textContent = `Ball · x ${lv.ball.x.toFixed(2)} · z ${lv.ball.z.toFixed(2)}`;
-      return;
-    }
-    if (selection.type === 'blocker') {
-      const b = level().blockers[selection.index];
+    const things = lv.blockers.map((b) => ({ z: p.depthOf([b.x, 0, b.z]), b }));
+    things.push({ z: p.depthOf([lv.ball.x, 0, lv.ball.z]), b: null });
+    things.sort((a, b) => b.z - a.z).forEach(({ z, b }) => {
+      if (z < near) return;
       if (!b) {
-        selection = null;
-        els.inspectorEmpty.classList.remove('hidden');
+        const at = [lv.ball.x, G.ballRadius, lv.ball.z];
+        const c = p.screen(at);
+        const top = p.screen([at[0], G.ballRadius * 2, at[2]]);
+        el(svg, 'circle', { cx: c[0], cy: c[1], r: Math.max(2, Math.abs(c[1] - top[1])), fill: '#fff', stroke: '#111', 'stroke-width': 0.8 });
         return;
       }
-      els.inspectorBlocker.classList.remove('hidden');
-      els.blockerReadout.textContent = `${b.id || 'Player'} · ${Number(b.h).toFixed(2)} m · x ${Number(b.x).toFixed(2)} · z ${Number(b.z).toFixed(2)}`;
-      els.bh.value = b.h || 1.75;
-      els.bhVal.textContent = Number(els.bh.value).toFixed(2);
-      if (els.kit) els.kit.value = String(b.kit != null ? b.kit : 0);
-      if (els.heightPresets) {
-        els.heightPresets.querySelectorAll('.pe-preset').forEach((btn) => {
-          const hv = Number(btn.dataset.h);
-          btn.classList.toggle('active', Math.abs(hv - Number(b.h)) < 0.03);
-        });
+      // Players turn to face the ball, as in the game.
+      const yaw = Math.atan2(lv.ball.x - b.x, lv.ball.z - b.z);
+      const half2 = L.blockerWidth(b.h) / 2;
+      const dx = Math.cos(yaw) * half2;
+      const dz = -Math.sin(yaw) * half2;
+      shape([[b.x - dx, 0, b.z - dz], [b.x + dx, 0, b.z + dz], [b.x + dx, b.h * 0.86, b.z + dz], [b.x - dx, b.h * 0.86, b.z - dz]],
+        { fill: KITS[((b.kit % 5) + 5) % 5], stroke: '#0f172a', 'stroke-width': 0.5 });
+      const head = p.screen([b.x, b.h * 0.93, b.z]);
+      const crown = p.screen([b.x, b.h, b.z]);
+      el(svg, 'circle', { cx: head[0], cy: head[1], r: Math.abs(head[1] - crown[1]), fill: '#d8a684' });
+    });
+  }
+
+  // ---- Goal front view ----
+
+  function drawGoal() {
+    const svg = $('goal');
+    svg.textContent = '';
+    const lv = level();
+    const cw = G.goalWidth / 3;
+    const ch = G.goalHeight / 3;
+    lv.allowedCells.forEach((row, r) => row.forEach((open, c) => {
+      const y = G.goalHeight - (r + 1) * ch;
+      el(svg, 'rect', {
+        x: c * cw + 0.02, y: y + 0.02, width: cw - 0.04, height: ch - 0.04, rx: 0.06,
+        fill: open ? '#34d399' : '#334155',
+      }).addEventListener('click', () => edit(() => { lv.allowedCells[r][c] = open ? 0 : 1; }));
+      el(svg, 'text', {
+        x: (c + 0.5) * cw, y: y + ch / 2 + 0.12, 'text-anchor': 'middle', 'font-size': 0.34,
+        fill: open ? '#04231c' : '#cbd5e1',
+      }, open ? data.grid.points[r][c] : '✕');
+    }));
+    el(svg, 'path', { d: `M 0 ${G.goalHeight} V 0 H ${G.goalWidth} V ${G.goalHeight}`, fill: 'none', stroke: '#fff', 'stroke-width': 0.09 });
+  }
+
+  // ---- Panels ----
+
+  /** Do not overwrite a field while it is being typed in. */
+  const set = (id, value) => {
+    const input = $(id);
+    if (document.activeElement !== input) input.value = value;
+  };
+
+  function drawPanels() {
+    const lv = level();
+    set('l-name', lv.name);
+    set('l-balls', lv.balls);
+    set('l-time', lv.timeLimit);
+    set('b-x', round(lv.ball.x));
+    set('b-z', round(lv.ball.z));
+    set('b-label', lv.ball.label);
+    $('b-info').textContent = `${metres(Math.hypot(lv.ball.x, lv.ball.z))} from the middle of the goal · ` +
+      `${metres(Math.hypot(lv.ball.x, lv.ball.z - G.penaltySpot))} from the penalty spot`;
+
+    const picked = [...sel.players].filter((i) => lv.blockers[i]);
+    $('sec-player').hidden = !picked.length;
+    if (picked.length) {
+      const b = lv.blockers[picked[0]];
+      const one = picked.length === 1;
+      $('player-title').textContent = one ? `Player ${b.id}` : `${picked.length} players`;
+      $('player-pos').hidden = !one;
+      set('p-x', round(b.x));
+      set('p-z', round(b.z));
+      set('p-h', b.h);
+      $('p-h-out').textContent = metres(b.h);
+      $('p-info').textContent = one
+        ? `${metres(Math.hypot(b.x - lv.ball.x, b.z - lv.ball.z))} from the ball · ${metres(L.blockerWidth(b.h))} wide`
+        : 'Drag or nudge to move them together.';
+      [...$('kits').children].forEach((btn, k) => btn.classList.toggle('active', k === ((b.kit % 5) + 5) % 5));
+    }
+
+    $('nav-label').textContent = `${current + 1} / ${data.levels.length} · ${lv.name}`;
+    $('btn-prev').disabled = current === 0;
+    $('btn-next').disabled = current === data.levels.length - 1;
+    $('btn-undo').disabled = !history.undo.length;
+    $('btn-redo').disabled = !history.redo.length;
+    $('btn-delete').disabled = chosen.size >= data.levels.length;
+    $('btn-delete').textContent = chosen.size > 1 ? `Delete ${chosen.size}` : 'Delete';
+    document.querySelectorAll('#tools button').forEach((btn) => btn.classList.toggle('active', btn.dataset.tool === tool));
+    pitch.style.cursor = tool === 'move' ? 'default' : 'crosshair';
+  }
+
+  function fillProblems(list, problems) {
+    list.textContent = '';
+    problems.forEach(({ text, error }) => {
+      const li = document.createElement('li');
+      li.textContent = text;
+      if (error) li.className = 'error';
+      list.appendChild(li);
+    });
+  }
+
+  function drawList() {
+    const list = $('list');
+    const scroll = list.scrollTop;
+    const twice = L.duplicateIds(data.levels);
+    list.textContent = '';
+    data.levels.forEach((lv, i) => {
+      if (filter && !`${i + 1} ${lv.name} ${lv.id}`.toLowerCase().includes(filter)) return;
+      const problems = L.checkLevel(lv, twice);
+      const row = document.createElement('div');
+      row.className = `item${i === current ? ' current' : ''}${chosen.has(i) ? ' chosen' : ''}`;
+      row.draggable = true;
+      row.dataset.i = i;
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', chosen.has(i));
+      const n = document.createElement('span');
+      n.className = 'n';
+      n.textContent = i + 1;
+      const body = document.createElement('div');
+      const name = document.createElement('b');
+      name.textContent = lv.name;
+      const meta = document.createElement('small');
+      meta.textContent = `${lv.blockers.length} players · ${lv.balls} balls · ${lv.timeLimit}s`;
+      body.append(name, meta);
+      const flag = document.createElement('span');
+      if (problems.length) {
+        flag.className = `flag${problems.some((p) => p.error) ? ' error' : ''}`;
+        flag.textContent = '⚠';
+        flag.title = problems.map((p) => p.text).join('\n');
       }
-    }
+      row.append(n, body, flag);
+      list.appendChild(row);
+    });
+    list.scrollTop = scroll;
+    fillProblems($('problems'), L.checkLevel(level(), twice));
   }
 
-  function commitMeta() {
-    if (!data || !level()) return;
+  function render() {
+    if (!data) return;
+    drawPitch();
+    drawView();
+    drawGoal();
+    drawPanels();
+    drawList();
+  }
+
+  // ---- Levels ----
+
+  function insert(levels, at) {
+    data.levels.splice(at, 0, ...levels);
+    current = at;
+    chosen = new Set(levels.map((_, i) => at + i));
+    sel = { ball: false, players: new Set() };
+  }
+
+  function addLevel() {
+    edit(() => insert([{
+      id: L.uniqueId(data.levels),
+      name: `Level ${data.levels.length + 1}`,
+      balls: 5,
+      timeLimit: 60,
+      ball: { x: 0, z: G.penaltySpot, label: 'Penalty Spot' },
+      allowedCells: [[1, 1, 1], [1, 1, 1], [1, 1, 1]],
+      blockers: [],
+    }], current + 1));
+    fit();
+  }
+
+  function copyLevels() {
+    edit(() => {
+      const picks = [...chosen].sort((a, b) => a - b);
+      const taken = data.levels.slice();
+      const copies = picks.map((i) => {
+        const copy = JSON.parse(JSON.stringify(data.levels[i]));
+        copy.id = L.uniqueId(taken);
+        copy.name = `${copy.name} copy`;
+        taken.push(copy);
+        return copy;
+      });
+      insert(copies, picks[picks.length - 1] + 1);
+    });
+    fit();
+  }
+
+  function deleteLevels() {
+    if (chosen.size >= data.levels.length) return say('A pack needs at least one level');
+    if (chosen.size > 1 && !confirm(`Delete ${chosen.size} levels? Undo brings them back.`)) return;
+    edit(() => {
+      const first = Math.min(...chosen);
+      data.levels = data.levels.filter((_, i) => !chosen.has(i));
+      current = Math.min(first, data.levels.length - 1);
+      chosen = new Set([current]);
+      sel = { ball: false, players: new Set() };
+    });
+    fit();
+  }
+
+  /** Move the chosen levels so they sit before the level now at [target]. */
+  function reorder(target) {
+    edit(() => {
+      const here = level();
+      const moving = data.levels.filter((_, i) => chosen.has(i));
+      const rest = data.levels.filter((_, i) => !chosen.has(i));
+      const at = data.levels.slice(0, target).filter((_, i) => !chosen.has(i)).length;
+      rest.splice(at, 0, ...moving);
+      data.levels = rest;
+      current = rest.indexOf(here);
+      chosen = new Set(moving.map((_, i) => at + i));
+    });
+  }
+
+  const list = $('list');
+  list.addEventListener('click', (e) => {
+    const row = e.target.closest('.item');
+    if (!row) return;
+    const i = Number(row.dataset.i);
+    if (e.shiftKey) {
+      chosen = new Set();
+      for (let k = Math.min(anchor, i); k <= Math.max(anchor, i); k++) chosen.add(k);
+    } else if (e.metaKey || e.ctrlKey) {
+      if (chosen.has(i) && chosen.size > 1) chosen.delete(i);
+      else chosen.add(i);
+      anchor = i;
+    } else {
+      return go(i);
+    }
+    render();
+  });
+  let dragged = null;
+  list.addEventListener('dragstart', (e) => {
+    const row = e.target.closest('.item');
+    if (!row) return;
+    dragged = Number(row.dataset.i);
+    if (!chosen.has(dragged)) chosen = new Set([dragged]);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', String(dragged));
+  });
+  const unmark = () => list.querySelectorAll('.drop').forEach((r) => r.classList.remove('drop'));
+  list.addEventListener('dragover', (e) => {
+    if (dragged === null) return;
+    e.preventDefault();
+    unmark();
+    const row = e.target.closest('.item');
+    if (row) row.classList.add('drop');
+  });
+  list.addEventListener('drop', (e) => {
+    if (dragged === null) return;
+    e.preventDefault();
+    const row = e.target.closest('.item');
+    dragged = null;
+    reorder(row ? Number(row.dataset.i) : data.levels.length);
+  });
+  list.addEventListener('dragend', () => { dragged = null; unmark(); });
+
+  // ---- Players and ball ----
+
+  function newPlayer(at, h) {
+    const used = new Set(level().blockers.map((b) => b.id));
+    let n = 1;
+    while (used.has(`P-${n}`)) n++;
+    return { id: `P-${n}`, x: at.x, z: at.z, h: h || 1.82, kit: 0 };
+  }
+
+  const picked = () => [...sel.players].map((i) => level().blockers[i]).filter(Boolean);
+
+  function removePlayers() {
+    if (!sel.players.size) return;
+    edit(() => {
+      level().blockers = level().blockers.filter((_, i) => !sel.players.has(i));
+      sel.players = new Set();
+    });
+  }
+
+  function copyPlayers() {
+    if (!sel.players.size) return;
+    edit(() => {
+      const made = [];
+      picked().forEach((b) => {
+        const at = onPitch({ x: round(b.x + 0.6), z: b.z });
+        level().blockers.push(Object.assign(newPlayer(at, b.h), { kit: b.kit }));
+        made.push(level().blockers.length - 1);
+      });
+      sel.players = new Set(made);
+    });
+  }
+
+  function addWall() {
     const lv = level();
-    lv.name = els.name.value.trim() || lv.name;
-    lv.balls = Math.max(1, Number(els.balls.value) || 1);
-    lv.timeLimit = Math.max(30, Math.min(180, Number(els.timeLimit && els.timeLimit.value) || 90));
-    lv.ball.label = els.ballLabel.value.trim() || 'Spot';
+    const count = clamp(Math.round(Number($('w-count').value) || 1), 1, 10);
+    const h = clamp(Number($('w-h').value) || 1.82, G.minHeight, G.maxHeight);
+    const gap = Math.max(0, Number($('w-gap').value) || 0);
+    const shift = Number($('w-shift').value) || 0;
+    const range = Math.hypot(lv.ball.x, lv.ball.z);
+    if (range < 2) return say('The ball is too close to goal for a wall');
+    const wanted = Number($('w-dist').value) || 9.15;
+    const dist = clamp(wanted, 1, range - 1);
+    // Straight across the line from the ball to the middle of the goal.
+    const ux = -lv.ball.x / range;
+    const uz = -lv.ball.z / range;
+    const pitchStep = L.blockerWidth(h) + gap;
+    edit(() => {
+      const made = [];
+      for (let i = 0; i < count; i++) {
+        const side = shift + (i - (count - 1) / 2) * pitchStep;
+        const at = onPitch({
+          x: round(lv.ball.x + ux * dist - uz * side),
+          z: round(lv.ball.z + uz * dist + ux * side),
+        });
+        lv.blockers.push(newPlayer(at, h));
+        made.push(lv.blockers.length - 1);
+      }
+      sel = { ball: false, players: new Set(made) };
+    });
+    if (dist < wanted) say(`Goal is close: wall put ${metres(dist)} from the ball`);
   }
 
-  function renderAll() {
-    renderList();
-    renderMeta();
-    renderPitch();
-    updateInspector();
+  function moveSelection(dx, dz) {
+    edit(() => {
+      const things = picked();
+      if (sel.ball) things.push(level().ball);
+      things.forEach((t) => Object.assign(t, onPitch({ x: round(t.x + dx), z: round(t.z + dz) })));
+    });
   }
 
-  // ---- Pointer interactions on pitch ----
-  svg.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('.goal-cell, .blocker-shape, .ball-shape, .resize-handle')) return;
-    const pt = clientToSvg(e.clientX, e.clientY);
-    const world = svgToWorld(pt.x, pt.y);
+  function hit(p) {
+    const reach = (metresRadius) => Math.max(metresRadius, 9 / view.scale);
+    const lv = level();
+    let best = null;
+    let closest = Infinity;
+    lv.blockers.forEach((b, i) => {
+      const d = Math.hypot(b.x - p.x, b.z - p.z);
+      if (d < reach(L.blockerWidth(b.h) / 2) && d < closest) {
+        best = i;
+        closest = d;
+      }
+    });
+    const d = Math.hypot(lv.ball.x - p.x, lv.ball.z - p.z);
+    if (d < reach(G.ballRadius * 1.8) && d < closest) return 'ball';
+    return best;
+  }
 
-    if (tool === 'blocker') {
-      const lv = level();
-      const player = normalizePlayer({
-        id: `P-${lv.blockers.length + 1}`,
-        x: Math.max(-WORLD.pitchHalfW + 2, Math.min(WORLD.pitchHalfW - 2, world.x)),
-        z: Math.max(1.5, Math.min(WORLD.halfLen - 2, world.z)),
-        h: 1.75,
-        kit: lv.blockers.length % 5
-      }, lv.blockers.length);
-      lv.blockers.push(player);
-      selection = { type: 'blocker', index: lv.blockers.length - 1 };
-      tool = 'select';
-      syncTools();
-      renderAll();
-      setStatus('Player placed — drag to move, set height / kit in the panel');
-      return;
-    }
-
+  pitch.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    if (document.activeElement) document.activeElement.blur();
+    pitch.setPointerCapture(e.pointerId);
+    const p = worldAt(e);
+    const lv = level();
+    const pan = () => { drag = { kind: 'pan', x: e.clientX, y: e.clientY, view: { x: view.x, z: view.z } }; };
+    if (e.button === 1 || e.button === 2) return pan();
     if (tool === 'ball') {
-      const pos = clampBall(world.x, world.z);
-      level().ball.x = pos.x;
-      level().ball.z = pos.z;
-      selection = { type: 'ball' };
-      tool = 'select';
-      syncTools();
-      renderAll();
-      setStatus('Ball spot placed');
+      const at = onPitch(snap(p, e.altKey));
+      sel = { ball: true, players: new Set() };
+      tool = 'move';
+      return edit(() => Object.assign(lv.ball, at));
+    }
+    const target = hit(p);
+    if (tool === 'player' && typeof target !== 'number') {
+      // Stays in player mode, so a row of them is one click each.
+      return edit(() => {
+        lv.blockers.push(newPlayer(onPitch(snap(p, e.altKey))));
+        sel = { ball: false, players: new Set([lv.blockers.length - 1]) };
+      });
+    }
+    if (target === null) {
+      if (e.shiftKey) {
+        drag = { kind: 'box', from: p, to: null };
+      } else {
+        sel = { ball: false, players: new Set() };
+        render();
+        pan();
+      }
       return;
     }
-
-    selection = null;
-    updateInspector();
-    drawBlockers();
-    drawBall();
-  });
-
-  svg.addEventListener('pointermove', (e) => {
-    if (!drag) return;
-    const pt = clientToSvg(e.clientX, e.clientY);
-    const world = svgToWorld(pt.x, pt.y);
-    const lv = level();
-
-    if (drag.kind === 'ball') {
-      const pos = clampBall(world.x - drag.ox, world.z - drag.oz);
-      lv.ball.x = Math.round(pos.x * 20) / 20;
-      lv.ball.z = Math.round(pos.z * 20) / 20;
-      drawBall();
-      updateInspector();
-      renderList();
-    } else if (drag.kind === 'blocker') {
-      const b = lv.blockers[drag.index];
-      if (!b) return;
-      b.x = Math.round(Math.max(-WORLD.pitchHalfW + 2, Math.min(WORLD.pitchHalfW - 2, world.x - drag.ox)) * 20) / 20;
-      b.z = Math.round(Math.max(1.2, Math.min(WORLD.halfLen - 2, world.z - drag.oz)) * 20) / 20;
-      drawBlockers();
-      updateInspector();
-      renderList();
+    if (target === 'ball') {
+      sel = { ball: true, players: new Set() };
+    } else if (e.shiftKey) {
+      sel.ball = false;
+      if (sel.players.has(target)) sel.players.delete(target);
+      else sel.players.add(target);
+    } else if (!sel.players.has(target)) {
+      sel = { ball: false, players: new Set([target]) };
     }
+    const things = target === 'ball' ? [lv.ball] : picked();
+    const main = target === 'ball' ? lv.ball : lv.blockers[target];
+    if (things.includes(main)) {
+      const start = { x: main.x, z: main.z };
+      drag = {
+        kind: 'move', before: snapshot(), moved: false, grab: p, start,
+        client: [e.clientX, e.clientY],
+        items: things.map((t) => ({ t, x: t.x, z: t.z })),
+        lead: () => main,
+      };
+    }
+    render();
   });
 
-  function endDrag() {
+  pitch.addEventListener('pointermove', (e) => {
+    const p = worldAt(e);
+    const ball = level().ball;
+    $('cursor').textContent = `x ${p.x.toFixed(2)}   from goal line ${p.z.toFixed(2)}   ` +
+      `from ball ${Math.hypot(p.x - ball.x, p.z - ball.z).toFixed(2)}`;
     if (!drag) return;
+    if (drag.kind === 'pan') {
+      view.x = drag.view.x - (e.clientX - drag.x) / view.scale;
+      view.z = drag.view.z - (e.clientY - drag.y) / view.scale;
+      return drawPitch();
+    }
+    if (drag.kind === 'box') {
+      drag.to = p;
+      return drawPitch();
+    }
+    // A click that wobbles a few pixels must not move anything.
+    if (!drag.moved && Math.hypot(e.clientX - drag.client[0], e.clientY - drag.client[1]) < 4) return;
+    drag.moved = true;
+    const at = snap({ x: drag.start.x + p.x - drag.grab.x, z: drag.start.z + p.z - drag.grab.z }, e.altKey);
+    const dx = at.x - drag.start.x;
+    const dz = at.z - drag.start.z;
+    drag.items.forEach(({ t, x, z }) => Object.assign(t, onPitch({ x: round(x + dx), z: round(z + dz) })));
+    drawPitch();
+    drawView();
+    drawPanels();
+  });
+
+  function release() {
+    const done = drag;
     drag = null;
-    setStatus('Edited on pitch');
+    if (!done) return;
+    if (done.kind === 'box' && done.to) {
+      const inside = (v, a, b) => v >= Math.min(a, b) && v <= Math.max(a, b);
+      sel = {
+        ball: false,
+        players: new Set(level().blockers.map((b, i) => i).filter((i) => {
+          const b = level().blockers[i];
+          return inside(b.x, done.from.x, done.to.x) && inside(b.z, done.from.z, done.to.z);
+        })),
+      };
+      return render();
+    }
+    if (done.kind === 'move' && done.moved && snapshot() !== done.before) {
+      remember(done.before);
+      return changed();
+    }
+    render();
   }
+  pitch.addEventListener('pointerup', release);
+  pitch.addEventListener('pointercancel', release);
+  pitch.addEventListener('contextmenu', (e) => e.preventDefault());
+  pitch.addEventListener('pointerleave', () => { $('cursor').textContent = ''; });
+  pitch.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const before = worldAt(e);
+    view.scale = clamp(view.scale * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)), 6, 400);
+    const after = worldAt(e);
+    view.x += before.x - after.x;
+    view.z += before.z - after.z;
+    drawPitch();
+  }, { passive: false });
 
-  svg.addEventListener('pointerup', endDrag);
-  svg.addEventListener('pointercancel', endDrag);
+  // ---- Controls ----
 
-  function syncTools() {
-    document.querySelectorAll('.pe-tool').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.tool === tool);
+  const on = (id, event, fn) => $(id).addEventListener(event, fn);
+  const click = (id, fn) => on(id, 'click', fn);
+
+  /** A number field: ignored while empty or not a number. */
+  const number = (id, apply) => on(id, 'change', (e) => {
+    const v = e.target.value.trim() === '' ? NaN : Number(e.target.value);
+    if (Number.isFinite(v)) edit(() => apply(v));
+    e.target.blur();
+    render();
+  });
+  number('b-x', (v) => { level().ball.x = clamp(v, -G.pitchHalfW, G.pitchHalfW); });
+  number('b-z', (v) => { level().ball.z = clamp(v, 0.2, G.halfLen); });
+  number('p-x', (v) => { picked()[0].x = clamp(v, -G.pitchHalfW, G.pitchHalfW); });
+  number('p-z', (v) => { picked()[0].z = clamp(v, 0.2, G.halfLen); });
+  number('l-balls', (v) => { level().balls = clamp(Math.round(v), 1, 30); });
+  number('l-time', (v) => { level().timeLimit = clamp(Math.round(v), 30, 180); });
+  on('l-name', 'change', (e) => edit(() => { level().name = e.target.value.trim() || level().name; }));
+  on('b-label', 'change', (e) => edit(() => { level().ball.label = e.target.value.trim() || 'Spot'; }));
+
+  function setHeight(h) {
+    picked().forEach((b) => {
+      b.h = h;
+      // The game derives the size from the height.
+      delete b.w;
+      delete b.d;
     });
   }
-
-  document.getElementById('tool-bar').addEventListener('click', (e) => {
-    const btn = e.target.closest('.pe-tool');
-    if (!btn) return;
-    tool = btn.dataset.tool;
-    syncTools();
-    setStatus(tool === 'blocker' ? 'Tap pitch to place a wall player' : tool === 'ball' ? 'Tap pitch to place the ball' : 'Drag items on the pitch');
+  // One undo step for a whole slider drag.
+  let sliding = null;
+  on('p-h', 'input', (e) => {
+    sliding = sliding || snapshot();
+    setHeight(Number(e.target.value));
+    drawPitch();
+    drawView();
+    drawPanels();
+  });
+  on('p-h', 'change', () => {
+    if (sliding) remember(sliding);
+    sliding = null;
+    changed();
+  });
+  document.querySelectorAll('#heights button').forEach((btn) =>
+    btn.addEventListener('click', () => edit(() => setHeight(Number(btn.dataset.h)))));
+  KITS.forEach((colour, k) => {
+    const btn = document.createElement('button');
+    btn.className = 'swatch';
+    btn.style.background = colour;
+    btn.title = `Kit ${k + 1}`;
+    btn.addEventListener('click', () => edit(() => picked().forEach((b) => { b.kit = k; })));
+    $('kits').appendChild(btn);
   });
 
-  els.name.addEventListener('change', () => { commitMeta(); renderList(); });
-  els.balls.addEventListener('change', () => { commitMeta(); renderList(); });
-  if (els.timeLimit) {
-    els.timeLimit.addEventListener('change', () => { commitMeta(); renderList(); });
-  }
-  els.ballLabel.addEventListener('change', commitMeta);
+  click('btn-player-copy', copyPlayers);
+  click('btn-player-delete', removePlayers);
+  click('btn-wall', addWall);
+  click('btn-clear-players', () => edit(() => {
+    level().blockers = [];
+    sel.players = new Set();
+  }));
+  click('btn-penalty', () => edit(() => Object.assign(level().ball, { x: 0, z: G.penaltySpot, label: 'Penalty Spot' })));
+  click('btn-centre', () => edit(() => { level().ball.x = 0; }));
+  click('btn-open-all', () => edit(() => { level().allowedCells = [[1, 1, 1], [1, 1, 1], [1, 1, 1]]; }));
+  click('btn-flip', () => edit(() => {
+    level().allowedCells = level().allowedCells.map((row) => row.map((v) => (v ? 0 : 1)));
+  }));
+  click('btn-add', addLevel);
+  click('btn-copy', copyLevels);
+  click('btn-delete', deleteLevels);
+  click('btn-prev', () => go(current - 1));
+  click('btn-next', () => go(current + 1));
+  click('btn-undo', () => step(history.undo, history.redo));
+  click('btn-redo', () => step(history.redo, history.undo));
+  click('btn-fit', fit);
+  click('btn-box', () => frame(-22, 22, -3.5, 24));
+  click('btn-half', () => frame(-35, 35, -3.5, 54));
+  on('filter', 'input', (e) => { filter = e.target.value.trim().toLowerCase(); drawList(); });
+  on('guides', 'change', render);
+  document.querySelectorAll('#tools button').forEach((btn) =>
+    btn.addEventListener('click', () => { tool = btn.dataset.tool; drawPanels(); }));
 
-  if (els.levelFilter) {
-    els.levelFilter.addEventListener('input', () => {
-      levelFilter = els.levelFilter.value;
-      renderList();
-    });
-  }
-  if (els.levelUp) els.levelUp.addEventListener('click', () => moveLevel(-1));
-  if (els.levelDown) els.levelDown.addEventListener('click', () => moveLevel(1));
+  // ---- Files ----
 
-  function applyPlayerHeight(h) {
-    if (!selection || selection.type !== 'blocker') return;
-    const lv = level();
-    const idx = selection.index;
-    const prev = lv.blockers[idx];
-    if (!prev) return;
-    lv.blockers[idx] = normalizePlayer(Object.assign({}, prev, { h: Number(h), w: undefined, d: undefined }), idx);
-    els.bh.value = lv.blockers[idx].h;
-    els.bhVal.textContent = Number(lv.blockers[idx].h).toFixed(2);
-    drawBlockers();
-    updateInspector();
-  }
-
-  els.bh.addEventListener('input', () => {
-    applyPlayerHeight(els.bh.value);
-  });
-
-  if (els.heightPresets) {
-    els.heightPresets.addEventListener('click', (e) => {
-      const btn = e.target.closest('.pe-preset');
-      if (!btn) return;
-      applyPlayerHeight(btn.dataset.h);
-    });
-  }
-
-  if (els.kit) {
-    els.kit.addEventListener('change', () => {
-      if (!selection || selection.type !== 'blocker') return;
-      const b = level().blockers[selection.index];
-      if (!b) return;
-      b.kit = Number(els.kit.value) || 0;
-      drawBlockers();
-      updateInspector();
-    });
-  }
-
-  document.getElementById('btn-del-blocker').addEventListener('click', () => {
-    if (!selection || selection.type !== 'blocker') return;
-    level().blockers.splice(selection.index, 1);
-    selection = null;
-    renderAll();
-    setStatus('Player removed');
-  });
-
-  document.getElementById('btn-add-level').addEventListener('click', () => {
-    commitMeta();
-    lockGrid();
-    const n = data.levels.length + 1;
-    data.levels.push({
-      id: `level-${n}`,
-      name: `Level ${n}`,
-      balls: 8,
-      timeLimit: 90,
-      ball: { x: 0, z: 11.5, label: 'Penalty Spot' },
-      allowedCells: HTB.Levels.allAllowedMask(cols(), rows()),
-      blockers: []
-    });
-    selected = data.levels.length - 1;
-    selection = null;
-    renderAll();
-  });
-
-  document.getElementById('btn-dup-level').addEventListener('click', () => {
-    commitMeta();
-    const copy = JSON.parse(JSON.stringify(level()));
-    copy.id = `${copy.id}-copy`;
-    copy.name = `${copy.name} Copy`;
-    data.levels.splice(selected + 1, 0, copy);
-    selected += 1;
-    selection = null;
-    renderAll();
-  });
-
-  document.getElementById('btn-del-level').addEventListener('click', () => {
-    const n = deleteLevelsAt([selected]);
-    if (!n) return;
-    renderAll();
-    setStatus('Deleted 1 level');
-  });
-
-  if (els.selectVisible) {
-    els.selectVisible.addEventListener('change', () => {
-      const visible = visibleLevelIndices();
-      const turnOn = els.selectVisible.checked;
-      visible.forEach((i) => setChecked(i, turnOn));
-      renderList();
-      setStatus(turnOn ? `Selected ${visible.length} visible` : 'Cleared visible selection');
-    });
-  }
-
-  if (els.clearSelection) {
-    els.clearSelection.addEventListener('click', () => {
-      clearChecked();
-      renderList();
-      setStatus('Selection cleared');
-    });
-  }
-
-  if (els.bulkDelete) {
-    els.bulkDelete.addEventListener('click', () => {
-      const indices = [...checked];
-      if (!indices.length) return;
-      const label =
-        indices.length === 1
-          ? 'Delete 1 selected level?'
-          : `Delete ${indices.length} selected levels?`;
-      if (!window.confirm(label)) return;
-      const n = deleteLevelsAt(indices);
-      if (!n) return;
-      renderAll();
-      setStatus(`Deleted ${n} level${n === 1 ? '' : 's'}`);
-    });
-  }
-
-  document.getElementById('btn-save-local').addEventListener('click', () => {
-    commitMeta();
-    lockGrid();
-    data = HTB.Levels.saveLocal(data);
-    setStatus('Saved 3×3 pack to local storage');
-  });
-
-  document.getElementById('btn-download').addEventListener('click', () => {
-    commitMeta();
-    lockGrid();
-    HTB.Levels.download(data, 'levels.json');
-    setStatus('Downloaded 3×3 levels.json');
-  });
-
-  document.getElementById('btn-clear-local').addEventListener('click', async () => {
-    HTB.Levels.clearLocal();
-    data = await HTB.Levels.load(HTB.Levels.DEFAULT_URL);
-    lockGrid();
-    selected = 0;
-    selection = null;
-    clearChecked();
-    renderAll();
-    setStatus('Local override cleared — 3×3 from file');
-  });
-
-  document.getElementById('btn-reload').addEventListener('click', async () => {
-    HTB.Levels.clearLocal();
-    const res = await fetch(HTB.Levels.DEFAULT_URL, { cache: 'no-cache' });
-    data = HTB.Levels.normalize(await res.json());
-    lockGrid();
-    selected = 0;
-    selection = null;
-    clearChecked();
-    renderAll();
-    setStatus('Reloaded 3×3 data/levels.json');
-  });
-
-  document.getElementById('btn-import').addEventListener('click', () => els.importFile.click());
-  els.importFile.addEventListener('change', async () => {
-    const file = els.importFile.files && els.importFile.files[0];
+  async function readFile(file) {
     if (!file) return;
     try {
-      data = HTB.Levels.normalize(JSON.parse(await file.text()));
-      lockGrid();
-      selected = 0;
-      selection = null;
-      clearChecked();
-      renderAll();
-      setStatus(`Imported ${file.name} → 3×3`);
+      const next = L.normalize(JSON.parse(await file.text()));
+      if (dirty && !confirm('Replace your unsaved changes with this file?')) return;
+      dirty = false;
+      open(next, `Opened ${file.name} · version ${next.version} · ${next.levels.length} levels`);
+      storeDraft();
     } catch (e) {
-      setStatus('Import failed: ' + e.message);
+      alert(`Could not open ${file.name}: ${e.message}`);
     }
-    els.importFile.value = '';
+  }
+  click('btn-open', () => $('file').click());
+  on('file', 'change', (e) => { readFile(e.target.files[0]); e.target.value = ''; });
+  const hasFile = (e) => [...e.dataTransfer.types].includes('Files');
+  window.addEventListener('dragover', (e) => {
+    if (!hasFile(e)) return;
+    e.preventDefault();
+    document.body.classList.add('dropping');
+  });
+  window.addEventListener('dragleave', (e) => {
+    if (!e.relatedTarget) document.body.classList.remove('dropping');
+  });
+  window.addEventListener('drop', (e) => {
+    document.body.classList.remove('dropping');
+    if (!hasFile(e)) return;
+    e.preventDefault();
+    readFile(e.dataTransfer.files[0]);
   });
 
-  function applySvgFrame() {
-    const w = Math.round(SVG_W);
-    const h = Math.round(SVG_H);
-    svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-    const apron = document.getElementById('apron-rect');
-    if (apron) {
-      apron.setAttribute('width', String(w));
-      apron.setAttribute('height', String(h));
+  async function fetchPack(url) {
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return L.normalize(await res.json());
+  }
+
+  click('btn-revert', async () => {
+    if (dirty && !confirm('Throw away your unsaved changes and load data/levels.json?')) return;
+    try {
+      const next = await fetchPack(FILE_URL);
+      dirty = false;
+      open(next, `Loaded data/levels.json · version ${next.version}`);
+      storeDraft();
+    } catch (e) {
+      say(`Could not load ${FILE_URL}: ${e.message}`);
+    }
+  });
+
+  // ---- Save ----
+
+  const dialog = $('save-dialog');
+
+  function openSave() {
+    if (document.activeElement) document.activeElement.blur();
+    const twice = L.duplicateIds(data.levels);
+    const problems = [];
+    data.levels.forEach((lv, i) => L.checkLevel(lv, twice).forEach((p) =>
+      problems.push({ error: p.error, text: `Level ${i + 1}: ${p.text}` })));
+    problems.sort((a, b) => b.error - a.error);
+    $('s-version').value = data.version + 1;
+    $('s-summary').textContent = `${data.levels.length} levels. The file now open is version ${data.version}.`;
+    fillProblems($('s-problems'), problems);
+    const live = $('s-live');
+    const rule = 'Phones only take a new pack when its version is higher than the one they have.';
+    live.textContent = rule;
+    dialog.returnValue = '';
+    dialog.showModal();
+    // Only works if the server allows other sites to read the file.
+    fetchPack(LIVE_URL).then((pack) => {
+      live.textContent = `${rule} Live now: version ${pack.version}, ${pack.levels.length} levels.`;
+      $('s-version').value = Math.max(data.version, pack.version) + 1;
+    }, () => {
+      live.textContent = `${rule} The live version could not be read from here, so check it at ${LIVE_URL}.`;
+    });
+  }
+
+  async function saveFile(version) {
+    const next = Object.assign({}, data, { version });
+    const text = L.serialize(next);
+    if (window.showSaveFilePicker) {
+      try {
+        const handle = await showSaveFilePicker({
+          suggestedName: 'levels.json',
+          types: [{ description: 'Level pack', accept: { 'application/json': ['.json'] } }],
+        });
+        const out = await handle.createWritable();
+        await out.write(text);
+        await out.close();
+      } catch (e) {
+        if (e.name === 'AbortError') return say('Save cancelled');
+        return say(`Could not save: ${e.message}`);
+      }
+    } else {
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+      link.download = 'levels.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    }
+    data.version = version;
+    dirty = false;
+    storeDraft();
+    render();
+    say(`Saved levels.json · version ${version}`);
+  }
+
+  click('btn-save', openSave);
+  dialog.addEventListener('close', () => {
+    const version = Math.round(Number($('s-version').value));
+    if (dialog.returnValue === 'save' && version >= 1) saveFile(version);
+  });
+
+  // ---- Keyboard ----
+
+  window.addEventListener('keydown', (e) => {
+    if (dialog.open || !data) return;
+    const command = e.metaKey || e.ctrlKey;
+    const key = e.key.toLowerCase();
+    if (command && key === 's') { e.preventDefault(); return openSave(); }
+    const typing = e.target.matches('input:not([type="range"]):not([type="checkbox"]), select, textarea');
+    if (typing) {
+      if (e.key === 'Enter') e.target.blur();
+      return;
+    }
+    if (command && (key === 'z' || key === 'y')) {
+      e.preventDefault();
+      const redo = key === 'y' || e.shiftKey;
+      return step(redo ? history.redo : history.undo, redo ? history.undo : history.redo);
+    }
+    if (command && key === 'd') { e.preventDefault(); return copyPlayers(); }
+    if (command) return;
+    const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+    if (arrows[e.key] && e.target.type !== 'range' && (sel.ball || sel.players.size)) {
+      e.preventDefault();
+      const size = e.shiftKey ? 0.5 : e.altKey ? 0.01 : 0.05;
+      return moveSelection(arrows[e.key][0] * size, arrows[e.key][1] * size);
+    }
+    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); return removePlayers(); }
+    if (key === 'escape') { tool = 'move'; sel = { ball: false, players: new Set() }; return render(); }
+    if (key === '[') return go(current - 1);
+    if (key === ']') return go(current + 1);
+    if (key === 'f') return fit();
+    const tools = { v: 'move', p: 'player', b: 'ball' };
+    if (tools[key]) { tool = tools[key]; drawPanels(); }
+  });
+
+  new ResizeObserver(() => { if (data) drawPitch(); }).observe($('canvas'));
+
+  // ---- Start ----
+
+  function stored(key) {
+    try {
+      return JSON.parse(localStorage.getItem(key));
+    } catch (e) {
+      return null;
     }
   }
 
   async function boot() {
-    applySvgFrame();
-    data = await HTB.Levels.load();
-    lockGrid();
-    selected = 0;
-    selection = null;
-    clearChecked();
-    renderAll();
-    const local = !!localStorage.getItem(HTB.Levels.STORAGE_KEY);
-    setStatus(
-      local
-        ? 'Loaded local override · goal grid 3×3'
-        : 'Loaded FIFA half · goal grid 3×3'
-    );
+    const draft = stored(DRAFT_KEY);
+    // "Save locally" from the previous editor.
+    const old = draft ? null : stored(OLD_KEY);
+    let file = null;
+    try {
+      file = await fetchPack(FILE_URL);
+    } catch (e) {
+      say(`Could not load ${FILE_URL}: ${e.message}`);
+    }
+    if (draft && (draft.dirty || !file || draft.data.version > file.version)) {
+      dirty = draft.dirty;
+      open(L.normalize(draft.data), dirty ? 'Restored your unsaved changes' : `Restored your last save · version ${draft.data.version}`);
+    } else if (old) {
+      dirty = true;
+      open(L.normalize(old), 'Restored the copy you saved locally');
+      storeDraft();
+      localStorage.removeItem(OLD_KEY);
+    } else if (file) {
+      open(file, `Loaded data/levels.json · version ${file.version}`);
+    }
   }
 
-  boot().catch((e) => setStatus('Load failed: ' + e.message));
+  boot();
 })();

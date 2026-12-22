@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Tap In Score — Career Editor</title>
+  <link rel="stylesheet" href="css/fonts.css" />
+  <link rel="stylesheet" href="css/editor.css" />
+</head>
+<body class="career">
+  <header class="bar">
+    <strong class="brand">Career Editor</strong>
+    <a href="index.html">Level editor</a>
+    <span class="spacer"></span>
+    <span id="status" role="status"></span>
+    <button id="btn-undo" title="Undo (⌘Z / Ctrl+Z)">↶ Undo</button>
+    <button id="btn-redo" title="Redo (⇧⌘Z / Ctrl+Y)">↷ Redo</button>
+    <button id="btn-open" title="Open a career.json from your computer">Open…</button>
+    <button id="btn-revert" title="Throw away the draft and load data/career.json again">Reload file</button>
+    <button id="btn-save" class="primary" title="Save career (⌘S / Ctrl+S)">Save career</button>
+    <input id="file" type="file" accept=".json,application/json" hidden />
+  </header>
+
+  <main class="layout">
+    <aside class="list-pane">
+      <h2>Leagues <small>lowest first</small></h2>
+      <div class="row">
+        <button id="btn-add">+ New</button>
+        <button id="btn-up" title="Move up the list">↑</button>
+        <button id="btn-down" title="Move down the list">↓</button>
+        <button id="btn-delete" class="danger">Delete</button>
+      </div>
+      <div id="list" class="list"></div>
+    </aside>
+
+    <section class="panels">
+      <section>
+        <h2>League</h2>
+        <div id="league" class="fields three"></div>
+      </section>
+      <section>
+        <h2>Rivals <small>one per line, weakest first; a season meets each club once</small></h2>
+        <textarea id="clubs" rows="9" aria-label="Rival clubs, one per line"></textarea>
+        <p class="hint" id="clubs-info"></p>
+      </section>
+      <section>
+        <h2>How hard is it? <small>estimate, using the difficulty curve of the 210-level pack</small></h2>
+        <table>
+          <thead><tr><th>Player</th><th>Goals a match</th><th>Wins</th><th>Draws</th><th>Coins a match</th></tr></thead>
+          <tbody id="estimate"></tbody>
+        </table>
+      </section>
+      <section>
+        <h2>Problems</h2>
+        <ul id="problems"></ul>
+      </section>
+    </section>
+
+    <aside class="side"><div class="panels">
+      <section>
+        <h2>Ads</h2>
+        <div id="ads"></div>
+        <p class="hint">Players always choose reward ads themselves. Ads only show in app builds that have ads turned on.</p>
+      </section>
+      <section>
+        <h2>Coins</h2>
+        <div id="coins" class="fields two"></div>
+        <label class="wide">Daily rewards, day by day<input id="daily" /></label>
+      </section>
+      <section>
+        <h2>Daily tasks <small>three a day, in this order</small></h2>
+        <div id="tasks"></div>
+        <div class="row"><button id="btn-task">+ Task</button></div>
+      </section>
+    </div></aside>
+  </main>
+
+  <dialog id="save-dialog">
+    <form method="dialog">
+      <h2>Save career.json</h2>
+      <label class="wide">Version
+        <input id="s-version" type="number" min="1" step="1" required />
+      </label>
+      <p class="hint" id="s-live"></p>
+      <ul id="s-problems"></ul>
+      <div class="row end">
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="save" class="primary">Save file</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="js/career-rules.js"></script>
+  <script src="js/career.js"></script>
+</body>
+</html>

@@ -1,144 +1,179 @@
 /**
- * Hit The Bar — Levels loader (levels.json + optional localStorage override)
+ * Tap In Score — level pack model, game geometry and checks.
+ *
+ * Everything here mirrors the Flutter app, so what the editor shows is what
+ * the game does: hit_the_bar_core (level_pack, blocker_body, goal_grid,
+ * physics_constants) and htb_app/lib/game/camera_director.dart.
+ *
+ * Coordinates in metres: goal line z = 0, +z towards the taker, x = 0 centre,
+ * +x to the taker's right.
  */
-(function (HTB) {
+(function (root) {
   'use strict';
 
-  const STORAGE_KEY = 'htb.levels';
-  const DEFAULT_URL = 'data/levels.json';
-  /** Fixed goal grid — editor always uses 3×3 (migrates older packs). */
-  const GRID_COLS = 3;
-  const GRID_ROWS = 3;
-  const DEFAULT_POINTS = [
-    [4, 3, 4],
-    [6, 5, 6],
-    [10, 8, 10]
-  ];
+  const GAME = {
+    goalWidth: 7.32,
+    goalHeight: 2.44,
+    goalDepth: 2.2,
+    pitchHalfW: 34,
+    halfLen: 52.5,
+    penaltySpot: 11,
+    ballRadius: 0.156,
+    blockerDepth: 0.30,
+    minHeight: 1.05,
+    maxHeight: 2.05,
+  };
 
-  function normalize(data) {
-    if (!data || !Array.isArray(data.levels)) {
-      throw new Error('Invalid levels data: missing levels[]');
-    }
-    const prevCols = data.grid && data.grid.cols;
-    const prevRows = data.grid && data.grid.rows;
-    const cols = GRID_COLS;
-    const rows = GRID_ROWS;
-    data.grid = data.grid || {};
-    data.grid.cols = cols;
-    data.grid.rows = rows;
-    data.grid.points = ensurePoints(data.grid.points, cols, rows);
-    if (Number(prevCols) !== cols || Number(prevRows) !== rows) {
-      data.version = Math.max(2, Number(data.version) || 0);
-    }
+  const DEFAULT_POINTS = [[4, 3, 4], [6, 5, 6], [10, 8, 10]];
 
-    data.levels.forEach((level, idx) => {
-      if (!level.id) level.id = `level-${idx + 1}`;
-      if (!level.name) level.name = `Level ${idx + 1}`;
-      level.balls = Math.max(1, Number(level.balls) || 8);
-      level.timeLimit = Math.max(30, Math.min(180, Number(level.timeLimit) || 90));
-      level.ball = level.ball || { x: 0, z: 11.5, label: 'Spot' };
-      level.ball.x = Number(level.ball.x) || 0;
-      level.ball.z = Number(level.ball.z) || 11.5;
-      level.ball.label = level.ball.label || 'Spot';
-      level.blockers = (Array.isArray(level.blockers) ? level.blockers : []).map((b, i) => {
-        if (HTB.Blockers && HTB.Blockers.normalizeDef) return HTB.Blockers.normalizeDef(b, i);
-        return {
-          id: b.id || `P-${i + 1}`,
-          x: Number(b.x) || 0,
-          z: Number(b.z) || 4,
-          h: Math.max(1.05, Number(b.h) || 1.75),
-          w: b.w != null ? Number(b.w) : undefined,
-          d: b.d != null ? Number(b.d) : undefined,
-          kit: b.kit != null ? Number(b.kit) : i % 5
-        };
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const num = (v, fallback) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : fallback);
+  const round = (v) => Math.round(v * 1000) / 1000;
+
+  /** Collision width the game gives a player of height h. */
+  const blockerWidth = (h) => clamp(0.38 + (h - 1.6) * 0.12, 0.34, 0.5);
+
+  function grid3(source, value) {
+    return [0, 1, 2].map((r) => [0, 1, 2].map((c) => value(source && source[r] && source[r][c], r, c)));
+  }
+
+  /** Returns a clean copy. Unknown fields are kept as they are. */
+  function normalize(raw) {
+    if (!raw || !Array.isArray(raw.levels) || !raw.levels.length) {
+      throw new Error('This file has no levels[] list.');
+    }
+    const data = JSON.parse(JSON.stringify(raw));
+    data.version = Math.max(0, Math.round(num(data.version, 1)));
+    data.packId = data.packId || 'htb-campaign';
+    data.grid = Object.assign({}, data.grid, {
+      cols: 3,
+      rows: 3,
+      points: grid3(data.grid && data.grid.points, (v, r, c) => num(v, DEFAULT_POINTS[r][c])),
+    });
+    data.levels.forEach((level, i) => {
+      level.id = level.id || `level-${i + 1}`;
+      level.name = level.name || `Level ${i + 1}`;
+      level.balls = clamp(Math.round(num(level.balls, 8)), 1, 30);
+      level.timeLimit = clamp(Math.round(num(level.timeLimit, 90)), 30, 180);
+      const ball = level.ball || {};
+      level.ball = Object.assign({}, ball, {
+        x: num(ball.x, 0),
+        z: num(ball.z, GAME.penaltySpot),
+        label: ball.label || 'Spot',
       });
-      level.allowedCells = ensureMask(level.allowedCells, cols, rows);
+      level.allowedCells = grid3(level.allowedCells, (v) => (v === 0 || v === false ? 0 : 1));
+      level.blockers = (Array.isArray(level.blockers) ? level.blockers : []).map((b, n) =>
+        Object.assign({}, b, {
+          id: b.id || `P-${n + 1}`,
+          x: num(b.x, 0),
+          z: num(b.z, 4),
+          h: clamp(num(b.h, 1.75), GAME.minHeight, GAME.maxHeight),
+          kit: Math.round(num(b.kit, n % 5)),
+        }));
     });
     return data;
   }
 
-  function ensurePoints(pts, cols, rows) {
+  function serialize(data) {
+    return JSON.stringify(normalize(data), (key, value) =>
+      (key === 'x' || key === 'z' || key === 'h') && typeof value === 'number' ? round(value) : value, 2);
+  }
+
+  function uniqueId(levels) {
+    const used = new Set(levels.map((l) => l.id));
+    let n = levels.length + 1;
+    while (used.has(`level-${n}`)) n++;
+    return `level-${n}`;
+  }
+
+  /** Problems with one level: [{ error: bool, text }]. */
+  function checkLevel(level, duplicateIds) {
     const out = [];
-    for (let r = 0; r < rows; r++) {
-      const row = [];
-      for (let c = 0; c < cols; c++) {
-        let v = DEFAULT_POINTS[r] && DEFAULT_POINTS[r][c];
-        if (v == null) v = 10;
-        if (Array.isArray(pts) && Array.isArray(pts[r]) && pts[r][c] != null) {
-          v = Number(pts[r][c]) || v;
+    const { ball, blockers } = level;
+    const add = (text, error) => out.push({ text, error: !!error });
+    if (duplicateIds && duplicateIds.has(level.id)) add(`Two levels share the id "${level.id}"`, true);
+    if (!level.allowedCells.some((row) => row.some(Boolean))) add('Every goal cell is closed, so nobody can score', true);
+    if (ball.z <= 0 || Math.abs(ball.x) > GAME.pitchHalfW || ball.z > GAME.halfLen) add('Ball is off the pitch', true);
+    const range = Math.hypot(ball.x, ball.z);
+    blockers.forEach((b, i) => {
+      if (Math.hypot(b.x - ball.x, b.z - ball.z) < 1) add(`${b.id} is less than 1 m from the ball`);
+      else if (Math.hypot(b.x, b.z) > range) add(`${b.id} is further from goal than the ball`);
+      for (let j = i + 1; j < blockers.length; j++) {
+        const o = blockers[j];
+        if (Math.abs(o.x - b.x) < (blockerWidth(o.h) + blockerWidth(b.h)) / 2 - 0.02 &&
+            Math.abs(o.z - b.z) < GAME.blockerDepth - 0.02) {
+          add(`${b.id} and ${o.id} overlap`);
         }
-        row.push(v);
       }
-      out.push(row);
-    }
+    });
     return out;
   }
 
-  function ensureMask(mask, cols, rows) {
-    const out = [];
-    for (let r = 0; r < rows; r++) {
-      const row = [];
-      for (let c = 0; c < cols; c++) {
-        let v = 1;
-        if (Array.isArray(mask) && Array.isArray(mask[r])) {
-          v = mask[r][c] ? 1 : 0;
-        }
-        row.push(v);
-      }
-      out.push(row);
+  function duplicateIds(levels) {
+    const seen = new Set();
+    const twice = new Set();
+    levels.forEach((l) => (seen.has(l.id) ? twice : seen).add(l.id));
+    return twice;
+  }
+
+  // ---- The game's camera (CameraDirector._home) ----
+
+  const TIGHT = Math.tan((15 * Math.PI) / 180);
+  const WIDE = Math.tan((53 * Math.PI) / 360);
+  const CAMERA_HEIGHT = 3.4;
+
+  function camera(spot) {
+    const range = Math.max(0.5, Math.hypot(spot.x, spot.z));
+    const toX = spot.x / range;
+    const toZ = spot.z / range;
+    let back = 7;
+    let tanHalf = WIDE;
+    let tilt = 0;
+    for (let i = 0; i < 6; i++) {
+      const ground = range + back;
+      const seen = Math.max(3.9, GAME.goalWidth * Math.abs(toZ));
+      tanHalf = clamp(seen / (ground * 0.57), TIGHT, WIDE);
+      tilt = Math.atan((CAMERA_HEIGHT - GAME.goalHeight / 2) / ground) + Math.atan(0.28 * tanHalf);
+      const drop = tilt + Math.atan(0.5 * tanHalf);
+      back = clamp((CAMERA_HEIGHT - GAME.ballRadius) / Math.tan(drop), 4.5, 13);
     }
-    return out;
+    const ground = range + back;
+    return {
+      eye: [toX * ground, CAMERA_HEIGHT, toZ * ground],
+      look: [0, CAMERA_HEIGHT - ground * Math.tan(tilt), 0],
+      tanHalf,
+    };
   }
 
-  function allAllowedMask(cols, rows) {
-    return ensureMask(null, cols, rows);
+  /** Perspective projection into a width × height screen. Points are [x, y, z]. */
+  function projector(cam, width, height) {
+    const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const unit = (a) => {
+      const l = Math.hypot(a[0], a[1], a[2]) || 1;
+      return [a[0] / l, a[1] / l, a[2] / l];
+    };
+    const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const forward = unit(sub(cam.look, cam.eye));
+    const right = unit(cross(forward, [0, 1, 0]));
+    const up = cross(right, forward);
+    const halfH = cam.tanHalf;
+    const halfW = (halfH * width) / height;
+    const depthOf = (p) => dot(sub(p, cam.eye), forward);
+    const screen = (p) => {
+      const d = sub(p, cam.eye);
+      const depth = dot(d, forward);
+      return [
+        (dot(d, right) / (depth * halfW) * 0.5 + 0.5) * width,
+        (0.5 - (dot(d, up) / (depth * halfH)) * 0.5) * height,
+      ];
+    };
+    return { screen, depthOf };
   }
 
-  async function load(url) {
-    const fromStore = localStorage.getItem(STORAGE_KEY);
-    if (fromStore) {
-      try {
-        return normalize(JSON.parse(fromStore));
-      } catch (e) {
-        console.warn('HTB levels localStorage corrupt, falling back to file', e);
-      }
-    }
-    const res = await fetch(url || DEFAULT_URL, { cache: 'no-cache' });
-    if (!res.ok) throw new Error(`Failed to load levels: ${res.status}`);
-    return normalize(await res.json());
-  }
-
-  function saveLocal(data) {
-    const normalized = normalize(JSON.parse(JSON.stringify(data)));
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
-    return normalized;
-  }
-
-  function clearLocal() {
-    localStorage.removeItem(STORAGE_KEY);
-  }
-
-  function download(data, filename) {
-    const blob = new Blob([JSON.stringify(normalize(data), null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = filename || 'levels.json';
-    a.click();
-    URL.revokeObjectURL(a.href);
-  }
-
-  HTB.Levels = {
-    STORAGE_KEY,
-    DEFAULT_URL,
-    GRID_COLS,
-    GRID_ROWS,
-    normalize,
-    ensureMask,
-    ensurePoints,
-    allAllowedMask,
-    load,
-    saveLocal,
-    clearLocal,
-    download
+  root.HTB = root.HTB || {};
+  root.HTB.Levels = {
+    GAME, normalize, serialize, uniqueId, checkLevel, duplicateIds, blockerWidth, camera, projector, clamp, round,
   };
-})(window.HTB = window.HTB || {});
+  if (typeof module !== 'undefined') module.exports = root.HTB.Levels;
+})(typeof window !== 'undefined' ? window : globalThis);
