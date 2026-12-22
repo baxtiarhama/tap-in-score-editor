@@ -222,6 +222,12 @@
       text(Math.max(0.12, px(2)) + px(5), G.penaltySpot + px(4), 'penalty spot', 10, { 'text-anchor': 'start', fill: 'rgba(255,255,255,.65)' });
     }
 
+    if (lv.keeper) {
+      const k = L.keeperSpot(lv);
+      el(pitch, 'rect', { x: k.x - 0.3, y: k.z - 0.15, width: 0.6, height: 0.3, rx: 0.1, fill: '#ecff2e', stroke: '#14161f', 'stroke-width': 1.5 });
+      if (view.scale >= 24) text(k.x, k.z + 0.15 + px(13), 'keeper', 10);
+    }
+
     lv.blockers.forEach((b, i) => {
       const on = sel.players.has(i);
       const width = L.blockerWidth(b.h);
@@ -307,7 +313,8 @@
     }));
     shape([[-half, 0, 0], [-half, G.goalHeight, 0], [half, G.goalHeight, 0], [half, 0, 0]], { fill: 'none', stroke: '#fff', 'stroke-width': 2 }, false);
 
-    const things = lv.blockers.map((b) => ({ z: p.depthOf([b.x, 0, b.z]), b }));
+    const men = lv.keeper ? [...lv.blockers, { ...L.keeperSpot(lv), h: 1.8, keeper: true }] : lv.blockers;
+    const things = men.map((b) => ({ z: p.depthOf([b.x, 0, b.z]), b }));
     things.push({ z: p.depthOf([lv.ball.x, 0, lv.ball.z]), b: null });
     things.sort((a, b) => b.z - a.z).forEach(({ z, b }) => {
       if (z < near) return;
@@ -324,7 +331,7 @@
       const dx = Math.cos(yaw) * half2;
       const dz = -Math.sin(yaw) * half2;
       shape([[b.x - dx, 0, b.z - dz], [b.x + dx, 0, b.z + dz], [b.x + dx, b.h * 0.86, b.z + dz], [b.x - dx, b.h * 0.86, b.z - dz]],
-        { fill: KITS[((b.kit % 5) + 5) % 5], stroke: '#0f172a', 'stroke-width': 0.5 });
+        { fill: b.keeper ? '#ecff2e' : KITS[((b.kit % 5) + 5) % 5], stroke: '#0f172a', 'stroke-width': 0.5 });
       const head = p.screen([b.x, b.h * 0.93, b.z]);
       const crown = p.screen([b.x, b.h, b.z]);
       el(svg, 'circle', { cx: head[0], cy: head[1], r: Math.abs(head[1] - crown[1]), fill: '#d8a684' });
@@ -366,6 +373,7 @@
     set('l-name', lv.name);
     set('l-balls', lv.balls);
     set('l-time', lv.timeLimit);
+    $('l-keeper').checked = lv.keeper;
     set('b-x', round(lv.ball.x));
     set('b-z', round(lv.ball.z));
     set('b-label', lv.ball.label);
@@ -472,6 +480,7 @@
       timeLimit: 60,
       ball: { x: 0, z: G.penaltySpot, label: 'Penalty Spot' },
       allowedCells: [[1, 1, 1], [1, 1, 1], [1, 1, 1]],
+      keeper: true,
       blockers: [],
     }], current + 1));
     fit();
@@ -785,6 +794,7 @@
   number('p-z', (v) => { picked()[0].z = clamp(v, 0.2, G.halfLen); });
   number('l-balls', (v) => { level().balls = clamp(Math.round(v), 1, 30); });
   number('l-time', (v) => { level().timeLimit = clamp(Math.round(v), 30, 180); });
+  on('l-keeper', 'change', (e) => edit(() => { level().keeper = e.target.checked; }));
   on('l-name', 'change', (e) => edit(() => { level().name = e.target.value.trim() || level().name; }));
   on('b-label', 'change', (e) => edit(() => { level().ball.label = e.target.value.trim() || 'Spot'; }));
 

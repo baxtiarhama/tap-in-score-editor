@@ -55,6 +55,7 @@
       level.name = level.name || `Level ${i + 1}`;
       level.balls = clamp(Math.round(num(level.balls, 8)), 1, 30);
       level.timeLimit = clamp(Math.round(num(level.timeLimit, 90)), 30, 180);
+      level.keeper = level.keeper === true;
       const ball = level.ball || {};
       level.ball = Object.assign({}, ball, {
         x: num(ball.x, 0),
@@ -79,6 +80,26 @@
       (key === 'x' || key === 'z' || key === 'h') && typeof value === 'number' ? round(value) : value, 2);
   }
 
+  /** Where the keeper waits: the same sum as Goalkeeper.homeFor in the game. */
+  function keeperSpot(level) {
+    let sum = 0;
+    let n = 0;
+    level.allowedCells.forEach((row) => row.forEach((open, c) => {
+      if (open) { sum += ((c - 1) * GAME.goalWidth) / 3; n++; }
+    }));
+    const range = Math.max(1, Math.hypot(level.ball.x, level.ball.z));
+    let x = (n ? (0.3 * sum) / n : 0) + (0.9 * level.ball.x) / range;
+    // He leaves the side the wall covers and minds the other one.
+    const wall = level.blockers.filter((b) =>
+      level.ball.z > b.z && Math.hypot(b.x - level.ball.x, b.z - level.ball.z) <= 9.8);
+    if (wall.length > 1) {
+      const hidden = wall.reduce((t, b) =>
+        t + level.ball.x + ((b.x - level.ball.x) * level.ball.z) / (level.ball.z - b.z), 0);
+      x -= clamp((0.25 * hidden) / wall.length, -0.8, 0.8);
+    }
+    return { x: Math.round(x * 10) / 10, z: 0.42 };
+  }
+
   function uniqueId(levels) {
     const used = new Set(levels.map((l) => l.id));
     let n = levels.length + 1;
@@ -95,6 +116,8 @@
     if (!level.allowedCells.some((row) => row.some(Boolean))) add('Every goal cell is closed, so nobody can score', true);
     if (ball.z <= 0 || Math.abs(ball.x) > GAME.pitchHalfW || ball.z > GAME.halfLen) add('Ball is off the pitch', true);
     const range = Math.hypot(ball.x, ball.z);
+    if (blockers.some((b) => b.z < 5.5)) add('A player stands on or near the goal line; only the goalkeeper does that at a free kick');
+    if (ball.z > 0 && ball.z < 16.5 && Math.abs(ball.x) < 20.16 && !(ball.x === 0 && ball.z === GAME.penaltySpot)) add('A free kick inside the box would be a penalty');
     blockers.forEach((b, i) => {
       if (Math.hypot(b.x - ball.x, b.z - ball.z) < 1) add(`${b.id} is less than 1 m from the ball`);
       else if (Math.hypot(b.x, b.z) > range) add(`${b.id} is further from goal than the ball`);
@@ -173,7 +196,7 @@
 
   root.HTB = root.HTB || {};
   root.HTB.Levels = {
-    GAME, normalize, serialize, uniqueId, checkLevel, duplicateIds, blockerWidth, camera, projector, clamp, round,
+    GAME, normalize, serialize, uniqueId, checkLevel, duplicateIds, blockerWidth, keeperSpot, camera, projector, clamp, round,
   };
   if (typeof module !== 'undefined') module.exports = root.HTB.Levels;
 })(typeof window !== 'undefined' ? window : globalThis);
